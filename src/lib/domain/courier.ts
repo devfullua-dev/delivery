@@ -4,7 +4,7 @@ import { badRequest } from "../errors";
 import { log } from "../log";
 import { publish, tryRedis } from "../redis";
 import { announce, transition } from "./orders";
-import { cancelReasonLabel, type OrderStatus } from "./status";
+import { cancelReasonLabel, statusLabel, type OrderStatus } from "./status";
 
 export interface CourierOffer {
   id: string;
@@ -194,7 +194,7 @@ export async function applyCourierAction(courierId: number, a: CourierActionInpu
     let message: string;
     if (!c || c.courier_id !== courierId) message = "Замовлення більше не закріплене за вами.";
     else if (c.status === "cancelled") message = `Замовлення №${a.orderId} скасовано (${cancelReasonLabel(c.cancel_reason)}), поки ви були без зв'язку. Позначка «${verb}» не застосована. Зверніться в підтримку щодо повернення страви.`;
-    else message = `Дія «${verb}» неможлива у статусі «${c.status}».`;
+    else message = `Дія «${verb}» неможлива у статусі «${statusLabel(c.status)}».`;
     await q.write("courier_actions.conflict", "UPDATE courier_actions SET result = 'conflict', message = $2 WHERE id = $1", [a.id, message]);
     await q.write(
       "order_events.conflict",

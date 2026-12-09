@@ -3,7 +3,7 @@ import { badRequest, conflict, notFound } from "../errors";
 import { log } from "../log";
 import { menuChanged } from "./catalog";
 import { cancelOrder } from "./cancel";
-import { announce, transition } from "./orders";
+import { announce, getOrder, transition } from "./orders";
 import type { OrderStatus } from "./status";
 
 export interface KitchenOrder {
@@ -33,9 +33,18 @@ export async function kitchenOrders(restaurantId: number): Promise<KitchenOrder[
   );
 }
 
+/** Another restaurant's order must look like a missing one. */
+async function assertOwnOrder(restaurantId: number, orderId: string): Promise<void> {
+  const o = await getOrder(db, orderId);
+  if (!o || o.restaurant_id !== restaurantId) throw notFound("Замовлення не знайдено");
+}
+
 export async function kitchenAccept(restaurantId: number, userId: number, orderId: string): Promise<void> {
   const o = await transition(db, { orderId, to: "cooking", actor: { role: "restaurant", id: userId }, guardRestaurantId: restaurantId, reason: "restaurant accepted" });
-  if (!o) throw conflict("INVALID_TRANSITION", "Замовлення вже не очікує підтвердження (можливо, минув час або його скасовано)");
+  if (!o) {
+    await assertOwnOrder(restaurantId, orderId);
+    throw conflict("INVALID_TRANSITION", "Замовлення вже не очікує підтвердження (можливо, минув час або його скасовано)");
+  }
   await announce(o);
 }
 
@@ -45,7 +54,10 @@ export async function kitchenReject(restaurantId: number, userId: number, orderI
 
 export async function kitchenReady(restaurantId: number, userId: number, orderId: string): Promise<void> {
   const o = await transition(db, { orderId, to: "searching_courier", actor: { role: "restaurant", id: userId }, guardRestaurantId: restaurantId, reason: "food is ready" });
-  if (!o) throw conflict("INVALID_TRANSITION", "Позначити «готово» можна лише замовлення, що готується");
+  if (!o) {
+    await assertOwnOrder(restaurantId, orderId);
+    throw conflict("INVALID_TRANSITION", "Позначити «готово» можна лише замовлення, що готується");
+  }
   await announce(o);
 }
 

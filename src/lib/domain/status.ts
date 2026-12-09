@@ -58,12 +58,57 @@ export const CANCEL_REASON_LABEL: Record<string, string> = {
   restaurant_timeout: "Ресторан не відповів за 3 хвилини",
   restaurant_rejected: "Ресторан відхилив замовлення",
   customer_request: "Скасовано клієнтом",
+  operator: "Скасовано підтримкою",
+};
+
+export function statusLabel(s: string | null | undefined): string {
+  return s ? STATUS_LABEL[s as OrderStatus] ?? s : "—";
+}
+
+/** Non-status timeline entries (`order_events.kind`). */
+export const EVENT_KIND_LABEL: Record<string, string> = {
+  created: "Створено",
+  offer: "Пропозиція кур'єру",
+  offer_expired: "Пропозиція прострочена",
+  offer_declined: "Кур'єр відмовився",
+  refund_requested: "Запит на повернення",
+  refund_done: "Кошти повернено",
+  conflict: "Конфлікт офлайн-дії",
+};
+
+/** Machine reasons stored in `order_events.reason` → text for the UI. Free text (operator, conflicts) passes through. */
+const EVENT_REASON_LABEL: Record<string, string> = {
+  "payment succeeded": "оплата пройшла",
+  "payment failed": "оплата не пройшла",
+  "restaurant accepted": "ресторан прийняв",
+  "food is ready": "страва готова",
+  "offered to nearest free courier": "запропоновано найближчому вільному кур'єру",
+  "courier did not answer in time": "кур'єр не відповів за 30 с",
+  "courier declined": "кур'єр відмовився",
+  "offer accepted": "кур'єр прийняв пропозицію",
+  "courier picked up": "кур'єр забрав замовлення",
+  "courier delivered": "кур'єр доставив",
+  "payment provider confirmed refund": "платіжний сервіс підтвердив повернення",
+  "operator refund": "повернення від підтримки",
+};
+
+export function eventReasonLabel(reason: string | null | undefined): string {
+  if (!reason) return "";
+  return EVENT_REASON_LABEL[reason] ?? cancelReasonLabel(reason);
+}
+
+export const ACTOR_LABEL: Record<string, string> = {
+  customer: "клієнт",
+  restaurant: "ресторан",
+  courier: "кур'єр",
+  operator: "підтримка",
+  system: "система",
 };
 
 export function cancelReasonLabel(reason: string | null | undefined): string {
   if (!reason) return "";
   if (CANCEL_REASON_LABEL[reason]) return CANCEL_REASON_LABEL[reason];
   if (reason.startsWith("restaurant_rejected:")) return `Ресторан відхилив: ${reason.slice(20).trim()}`;
-  if (reason.startsWith("operator:")) return `Підтримка: ${reason.slice(9).trim()}`;
+  if (reason.startsWith("operator:")) return `Скасовано підтримкою: ${reason.slice(9).trim()}`;
   return reason;
 }

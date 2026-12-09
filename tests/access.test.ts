@@ -28,7 +28,7 @@ describe("role & data isolation", () => {
     expect(own?.delivery).toBeNull();
     expect(await getOrderView(restaurantViewer(2), o.orderId)).toBeNull();
     expect((await kitchenOrders(2)).find((x) => x.id === o.orderId)).toBeUndefined();
-    await expect(kitchenAccept(2, 502, o.orderId)).rejects.toMatchObject({ code: "INVALID_TRANSITION" });
+    await expect(kitchenAccept(2, 502, o.orderId)).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
   it("courier sees phone & exact address only while delivering", async () => {

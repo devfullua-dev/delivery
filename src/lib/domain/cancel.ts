@@ -3,6 +3,7 @@ import { AppError, badRequest, conflict, notFound } from "../errors";
 import { log } from "../log";
 import { announce, getOrder, transition, type Actor, type OrderRow } from "./orders";
 import { releasePromo } from "./promo";
+import { statusLabel } from "./status";
 import { enqueueRefund, kickRefunds } from "./refunds";
 
 export interface CancelInput {
@@ -46,8 +47,11 @@ export async function cancelOrder(input: CancelInput): Promise<OrderRow> {
   });
   if (!res) {
     const cur = await getOrder(db, input.orderId);
-    if (!cur) throw notFound("Замовлення не знайдено");
-    throw conflict("INVALID_TRANSITION", `Неможливо скасувати замовлення у статусі «${cur.status}»`, { status: cur.status });
+    // Someone else's order must look exactly like a missing one (no status leak).
+    if (!cur || (input.guardCustomerId !== undefined && cur.customer_id !== input.guardCustomerId) || (input.guardRestaurantId !== undefined && cur.restaurant_id !== input.guardRestaurantId)) {
+      throw notFound("Замовлення не знайдено");
+    }
+    throw conflict("INVALID_TRANSITION", `Неможливо скасувати замовлення у статусі «${statusLabel(cur.status)}»`, { status: cur.status });
   }
   kickRefunds();
   await announce(res);
