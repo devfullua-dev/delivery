@@ -105,6 +105,12 @@ export function pointInPolygon(lng: number, lat: number, poly: [number, number][
   return inside;
 }
 
+/**
+ * Zone vertices are 0.65–1.0 × radius from the restaurant, radius 3.5–6.5 km, scaled by this factor
+ * (≈ 3.6–10 km). With 1.0 the city centre was covered by only 3 restaurants; 1.6 gives ~10–30 per district.
+ */
+export const ZONE_SCALE = 1.6;
+
 export function generate() {
   const rnd = mulberry32(20261209);
   const pick = <T,>(arr: T[]): T => arr[Math.floor(rnd() * arr.length)]!;
@@ -125,7 +131,7 @@ export function generate() {
     const pts: [number, number][] = [];
     for (let v = 0; v < vertices; v++) {
       const ang = (2 * Math.PI * v) / vertices + rnd() * 0.25;
-      const r = radiusM * (0.65 + rnd() * 0.35);
+      const r = radiusM * ZONE_SCALE * (0.65 + rnd() * 0.35);
       pts.push([+(lng + (Math.cos(ang) * r) / LNG_M).toFixed(6), +(lat + (Math.sin(ang) * r) / LAT_M).toFixed(6)]);
     }
     const kind = i % 5;

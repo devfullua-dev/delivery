@@ -9,6 +9,8 @@ import { generate, ID } from "./seed-data";
  * artificial "slow storage" latency) because it is an environment-preparation tool, not app traffic.
  */
 export const SEED_KEY = "seed_v1";
+/** Bumped when restaurant delivery zones in seed-data change; already-seeded databases get the new zones. */
+export const ZONES_KEY = "zones_v2";
 
 export async function seed(opts: { databaseUrl?: string; historyOrders?: number } = {}): Promise<boolean> {
   const historyOrders = opts.historyOrders ?? Number(process.env.SEED_HISTORY_ORDERS ?? 50_000);
@@ -19,6 +21,7 @@ export async function seed(opts: { databaseUrl?: string; historyOrders?: number 
     await client.query("SELECT pg_advisory_lock(424243)");
     const done = await client.query("SELECT 1 FROM seed_meta WHERE key = $1", [SEED_KEY]);
     if (done.rowCount) {
+      await syncZones(client);
       console.log(JSON.stringify({ evt: "seed.skip", reason: "already seeded" }));
       return false;
     }
@@ -39,6 +42,7 @@ export async function seed(opts: { databaseUrl?: string; historyOrders?: number 
 
     if (historyOrders > 0) await seedHistory(client, historyOrders);
 
+    await client.query("INSERT INTO seed_meta (key, info) VALUES ($1, '{}') ON CONFLICT DO NOTHING", [ZONES_KEY]);
     await client.query("INSERT INTO seed_meta (key, info) VALUES ($1, $2)", [
       SEED_KEY,
       JSON.stringify({ restaurants: data.restaurants.length, dishes: data.dishes.length, users: data.users.length, historyOrders }),
@@ -53,6 +57,26 @@ export async function seed(opts: { databaseUrl?: string; historyOrders?: number 
     await client.query("SELECT pg_advisory_unlock(424243)").catch(() => undefined);
     await client.end();
   }
+}
+
+/** Restaurants are generated first and deterministically, so their ids/positions match; only `zone` is rewritten. */
+async function syncZones(client: Client): Promise<void> {
+  const done = await client.query("SELECT 1 FROM seed_meta WHERE key = $1", [ZONES_KEY]);
+  if (done.rowCount) return;
+  const zones = generate().restaurants.map((r) => ({ id: r.id, zone: r.zone }));
+  await client.query("BEGIN");
+  try {
+    await client.query(
+      `UPDATE restaurants r SET zone = z.zone::polygon FROM json_to_recordset($1::json) AS z(id int, zone text) WHERE r.id = z.id`,
+      [JSON.stringify(zones)],
+    );
+    await client.query("INSERT INTO seed_meta (key, info) VALUES ($1, '{}')", [ZONES_KEY]);
+    await client.query("COMMIT");
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw e;
+  }
+  console.log(JSON.stringify({ evt: "seed.zones_updated", restaurants: zones.length }));
 }
 
 /** 50 000 finished orders spread over the last 90 days, generated set-based in SQL (seconds, not minutes). */
