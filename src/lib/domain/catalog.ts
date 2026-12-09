@@ -128,3 +128,21 @@ export function formatHours(open: number, close: number): string {
   const f = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
   return `${f(open)}–${f(close)}`;
 }
+
+export interface DeliveryAddress {
+  id: number;
+  label: string;
+  street: string;
+  in_zone: boolean;
+}
+
+/** Customer's addresses, each flagged whether `restaurantId` delivers there (`in_zone` is false when there is no restaurant). */
+export async function addressesForRestaurant(customerId: number, restaurantId: number | null): Promise<DeliveryAddress[]> {
+  return db.read<DeliveryAddress>(
+    "customer_addresses.withZone",
+    `SELECT a.id, a.label, a.street, COALESCE(r.zone @> point(a.lng, a.lat), false) AS in_zone
+       FROM customer_addresses a LEFT JOIN restaurants r ON r.id = $2
+      WHERE a.user_id = $1 ORDER BY a.id`,
+    [customerId, restaurantId],
+  );
+}

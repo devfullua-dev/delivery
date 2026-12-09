@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { CityMap } from "@/components/CityMap";
 import { MenuWithCart } from "@/components/cart/MenuWithCart";
-import { formatHours, getRestaurant } from "@/lib/domain/catalog";
+import { addressesForRestaurant, formatHours, getRestaurant } from "@/lib/domain/catalog";
+import Link from "next/link";
 import { getViewer } from "@/lib/session";
 import { cuisineColor } from "@/lib/ui";
 
@@ -21,6 +22,9 @@ export default async function RestaurantPage({ params }: { params: Params }) {
   const { slug } = await params;
   const [r, viewer] = await Promise.all([getRestaurant(slug), getViewer()]);
   if (!r) notFound();
+  // Only customers have addresses; everyone else just browses the menu.
+  const addresses = viewer?.role === "customer" ? await addressesForRestaurant(viewer.id, r.id) : null;
+  const deliverable = !addresses || addresses.length === 0 || addresses.some((a) => a.in_zone);
   return (
     <div className="stack">
       <div className="card row" style={{ background: `linear-gradient(135deg, ${cuisineColor(r.cuisine)}22, transparent)` }}>
@@ -40,7 +44,13 @@ export default async function RestaurantPage({ params }: { params: Params }) {
           <div className="tiny muted" style={{ textAlign: "center" }}>Зона доставки</div>
         </div>
       </div>
-      <MenuWithCart restaurant={{ id: r.id, slug: r.slug, name: r.name, isOpen: r.is_open }} dishes={r.dishes} viewer={viewer ? { id: viewer.id, role: viewer.role } : null} />
+      {!deliverable ? (
+        <div className="alert alert-danger" data-testid="out-of-zone">
+          {r.name} не доставляє на жодну з ваших адрес — меню можна переглянути, але замовити не вийде.{" "}
+          <Link href="/">Ресторани, що доставляють до вас</Link>
+        </div>
+      ) : null}
+      <MenuWithCart restaurant={{ id: r.id, slug: r.slug, name: r.name, isOpen: r.is_open, deliverable }} dishes={r.dishes} viewer={viewer ? { id: viewer.id, role: viewer.role } : null} />
     </div>
   );
 }

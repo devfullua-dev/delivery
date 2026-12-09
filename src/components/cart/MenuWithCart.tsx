@@ -11,7 +11,7 @@ import { LiveBadge, useLive } from "../useLive";
 import { CartPanel } from "./CartPanel";
 
 interface Props {
-  restaurant: { id: number; slug: string; name: string; isOpen: boolean };
+  restaurant: { id: number; slug: string; name: string; isOpen: boolean; deliverable: boolean };
   dishes: Dish[];
   viewer: { id: number; role: string } | null;
 }
@@ -108,7 +108,7 @@ export function MenuWithCart({ restaurant, dishes, viewer }: Props) {
                         <button className="btn btn-sm" disabled={d.is_stopped} onClick={() => setQty(d.id, q + 1)} aria-label="Більше">+</button>
                       </div>
                     ) : (
-                      <button className="btn btn-sm" disabled={d.is_stopped || !restaurant.isOpen} onClick={() => setQty(d.id, 1)} data-testid={`add-${d.id}`}>
+                      <button className="btn btn-sm" disabled={d.is_stopped || !restaurant.isOpen || !restaurant.deliverable} onClick={() => setQty(d.id, 1)} data-testid={`add-${d.id}`}>
                         Додати
                       </button>
                     )

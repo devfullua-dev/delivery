@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { CartPanel } from "@/components/cart/CartPanel";
 import { useLive } from "@/components/useLive";
 import type { CartView } from "@/lib/domain/cart";
+import type { DeliveryAddress } from "@/lib/domain/catalog";
 import { api, ApiRequestError, uuid } from "@/lib/client";
 
 interface Result {
@@ -39,10 +40,11 @@ function resetKey() {
   }
 }
 
-export function CheckoutForm({ initialCart, addresses, customerId }: { initialCart: CartView; addresses: { id: number; label: string; street: string }[]; customerId: number }) {
+export function CheckoutForm({ initialCart, addresses, customerId }: { initialCart: CartView; addresses: DeliveryAddress[]; customerId: number }) {
   const router = useRouter();
   const [cart, setCart] = useState(initialCart);
-  const [addressId, setAddressId] = useState(addresses[0]?.id ?? 0);
+  const deliverable = addresses.filter((a) => a.in_zone);
+  const [addressId, setAddressId] = useState(deliverable[0]?.id ?? 0);
   const [promo, setPromo] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -124,14 +126,20 @@ export function CheckoutForm({ initialCart, addresses, customerId }: { initialCa
       <div className="card stack">
         <label>
           Адреса доставки
-          <select value={addressId} onChange={(e) => setAddressId(Number(e.target.value))} data-testid="checkout-address">
+          <select value={addressId || ""} onChange={(e) => setAddressId(Number(e.target.value))} data-testid="checkout-address">
             {addresses.map((a) => (
-              <option key={a.id} value={a.id}>
+              <option key={a.id} value={a.id} disabled={!a.in_zone}>
                 {a.label}: {a.street}
+                {a.in_zone ? "" : " — поза зоною доставки"}
               </option>
             ))}
           </select>
         </label>
+        {deliverable.length === 0 ? (
+          <div className="alert alert-danger small" data-testid="checkout-out-of-zone">
+            {cart.restaurant?.name ?? "Ресторан"} не доставляє на жодну з ваших адрес. <Link href="/">Обрати ресторан поруч</Link>
+          </div>
+        ) : null}
         <label>
           Промокод
           <input value={promo} onChange={(e) => setPromo(e.target.value.toUpperCase())} placeholder="FIRST20 або MINUS200" data-testid="promo-input" />
