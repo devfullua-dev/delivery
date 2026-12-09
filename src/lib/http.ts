@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { config } from "./config";
 import { AppError, forbidden, unauthorized } from "./errors";
 import { errMessage, log } from "./log";
 import { getViewer, type Role, type Viewer } from "./session";
@@ -6,7 +7,7 @@ import { getViewer, type Role, type Viewer } from "./session";
 export const PRIVATE_HEADERS = { "Cache-Control": "private, no-store" } as const;
 
 export function json(data: unknown, init: ResponseInit = {}): NextResponse {
-  return NextResponse.json(data, { ...init, headers: { ...PRIVATE_HEADERS, ...(init.headers ?? {}) } });
+  return NextResponse.json(data, { ...init, headers: { ...PRIVATE_HEADERS, "X-Instance": config.instanceId(), ...(init.headers ?? {}) } });
 }
 
 export function errorResponse(e: unknown): NextResponse {
