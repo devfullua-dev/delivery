@@ -17,8 +17,9 @@ const g = globalThis as unknown as {
   __redisWasDown?: boolean;
 };
 
-function make(name: string): Redis {
+function make(name: string, extra: { autoResubscribe?: boolean } = {}): Redis {
   const r = new Redis(config.redisUrl(), {
+    ...extra,
     enableOfflineQueue: false,
     maxRetriesPerRequest: 1,
     connectTimeout: 2000,
@@ -69,9 +70,12 @@ function bus(): EventEmitter {
   if (!g.__bus) {
     g.__bus = new EventEmitter();
     g.__bus.setMaxListeners(0);
-    const sub = make("sub");
+    // (Re)subscribe on every "ready": covers the first connect and every reconnect after a Redis outage.
+    const sub = make("sub", { autoResubscribe: false });
     g.__redisSub = sub;
-    sub.psubscribe("ev:*").catch((e: unknown) => log.warn("redis.psubscribe_failed", { error: errMessage(e) }));
+    sub.on("ready", () => {
+      sub.psubscribe("ev:*").catch((e: unknown) => log.warn("redis.psubscribe_failed", { error: errMessage(e) }));
+    });
     sub.on("pmessage", (_pattern: string, channel: string, message: string) => {
       try {
         g.__bus?.emit(channel.slice(3), JSON.parse(message) as LiveEvent);

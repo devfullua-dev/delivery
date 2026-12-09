@@ -1,0 +1,9 @@
+{
+  "name": "Delivery — кур'єр",
+  "short_name": "Delivery",
+  "start_url": "/courier",
+  "display": "standalone",
+  "background_color": "#f7f4ef",
+  "theme_color": "#e4572e",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}
