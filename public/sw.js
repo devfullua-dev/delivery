@@ -5,7 +5,7 @@
  * When /courier is (re)cached, every /_next/static asset referenced by the HTML is cached too, so the
  * page also boots offline right after the very first online visit.
  */
-const CACHE = "courier-shell-v2";
+const CACHE = "courier-shell-v3";
 
 async function cacheShell(response) {
   const cache = await caches.open(CACHE);
@@ -13,7 +13,7 @@ async function cacheShell(response) {
   await cache.put("/courier", response);
   const assets = new Set();
   for (const m of html.matchAll(/(?:src|href)="(\/_next\/static\/[^"]+)"/g)) assets.add(m[1]);
-  for (const m of html.matchAll(/\?"(\/_next\/static\/[^"\]+\.(?:js|css))\?"/g)) assets.add(m[1]);
+  for (const m of html.matchAll(/\/_next\/static\/[^"'\\\s)]+?\.(?:js|css)/g)) assets.add(m[0]);
   await Promise.all(
     [...assets, "/manifest.webmanifest", "/icon.svg"].map(async (u) => {
       if (await cache.match(u)) return;

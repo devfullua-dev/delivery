@@ -17,6 +17,8 @@ async function login(ctx: BrowserContext, userId: number) {
 }
 
 test("order -> kitchen -> offline courier -> delivered", async ({ browser }) => {
+  // The stack may still be warming up right after `docker compose up`.
+  await expect.poll(async () => (await browser.newContext().then((c) => c.request.get("/api/health"))).status(), { timeout: 60_000 }).toBe(200);
   const db = new Client({ connectionString: DB });
   await db.connect();
   const pick = await db.query<{ customer: number; address: number; restaurant: number; slug: string; dish: number; lat: number; lng: number }>(
@@ -42,6 +44,7 @@ test("order -> kitchen -> offline courier -> delivered", async ({ browser }) => 
   await courier.request.post("/api/courier/locations", { data: { points: [{ lat: p.lat, lng: p.lng, at: new Date().toISOString() }] } });
   const cPage = await courier.newPage();
   await cPage.goto("/courier");
+  await expect(cPage.getByTestId("shift-toggle")).toBeVisible();
   await cPage.evaluate(() => navigator.serviceWorker.ready.then(() => true));
   await cPage.reload(); // now controlled by the Service Worker => shell + assets cached
 
