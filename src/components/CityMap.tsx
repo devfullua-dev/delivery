@@ -1,3 +1,4 @@
+import type { MouseEvent } from "react";
 import { CITY } from "@/lib/geo";
 
 export interface MapMarker {
@@ -17,6 +18,8 @@ export interface MapProps {
   /** Fit to these items instead of the whole city. */
   fit?: boolean;
   height?: number;
+  /** Makes the map clickable (client components only): receives the clicked point. */
+  onPick?: (p: { lat: number; lng: number }) => void;
 }
 
 const W = 640;
@@ -30,7 +33,7 @@ const DNIPRO: [number, number][] = [
  * Lightweight SVG map (equirectangular projection of the city bounding box). No tiles, no third-party
  * requests: works offline in the courier app and renders on the server for the first paint.
  */
-export function CityMap({ markers = [], zones = [], tracks = [], fit = false, height = 380 }: MapProps) {
+export function CityMap({ markers = [], zones = [], tracks = [], fit = false, height = 380, onPick }: MapProps) {
   let minLat = CITY.minLat, maxLat = CITY.maxLat, minLng = CITY.minLng, maxLng = CITY.maxLng;
   if (fit) {
     const pts: { lat: number; lng: number }[] = [...markers, ...tracks.flatMap((t) => t.points), ...zones.flatMap((z) => z.points.map(([lng, lat]) => ({ lat, lng })))];
@@ -54,8 +57,18 @@ export function CityMap({ markers = [], zones = [], tracks = [], fit = false, he
   const y = (lat: number) => offY + (maxLat - lat) * scale;
   const path = (pts: { lat: number; lng: number }[]) => pts.map((p, i) => `${i ? "L" : "M"}${x(p.lng).toFixed(1)},${y(p.lat).toFixed(1)}`).join(" ");
 
+  const pick = onPick
+    ? (e: MouseEvent<SVGSVGElement>) => {
+        const svg = e.currentTarget;
+        const ctm = svg.getScreenCTM();
+        if (!ctm) return;
+        const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(ctm.inverse());
+        onPick({ lat: maxLat - (p.y - offY) / scale, lng: minLng + (p.x - offX) / (k * scale) });
+      }
+    : undefined;
+
   return (
-    <svg className="map" viewBox={`0 0 ${W} ${height}`} role="img" aria-label="Карта Києва">
+    <svg className="map" viewBox={`0 0 ${W} ${height}`} role="img" aria-label="Карта Києва" onClick={pick} style={onPick ? { cursor: "crosshair" } : undefined}>
       <defs>
         <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
           <path d="M 32 0 L 0 0 0 32" fill="none" stroke="currentColor" strokeOpacity="0.06" />

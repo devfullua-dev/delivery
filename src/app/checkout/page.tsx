@@ -8,7 +8,10 @@ import { CheckoutForm } from "./CheckoutForm";
 export const metadata: Metadata = { title: "Оформлення замовлення", robots: { index: false } };
 export const dynamic = "force-dynamic";
 
-export default async function CheckoutPage() {
+type SP = Promise<Record<string, string | string[] | undefined>>;
+
+export default async function CheckoutPage({ searchParams }: { searchParams: SP }) {
+  const preferred = Number((await searchParams).address) || null;
   const viewer = await getViewer();
   if (!viewer || viewer.role !== "customer") redirect("/login");
   const cart = await getCart(viewer.id);
@@ -16,7 +19,7 @@ export default async function CheckoutPage() {
   return (
     <div className="stack" style={{ maxWidth: 760 }}>
       <h1>Оформлення замовлення</h1>
-      <CheckoutForm initialCart={cart} addresses={addresses} customerId={viewer.id} />
+      <CheckoutForm initialCart={cart} addresses={addresses} preferredAddressId={preferred} customerId={viewer.id} />
     </div>
   );
 }

@@ -40,11 +40,11 @@ function resetKey() {
   }
 }
 
-export function CheckoutForm({ initialCart, addresses, customerId }: { initialCart: CartView; addresses: DeliveryAddress[]; customerId: number }) {
+export function CheckoutForm({ initialCart, addresses, preferredAddressId, customerId }: { initialCart: CartView; addresses: DeliveryAddress[]; preferredAddressId: number | null; customerId: number }) {
   const router = useRouter();
   const [cart, setCart] = useState(initialCart);
   const deliverable = addresses.filter((a) => a.in_zone);
-  const [addressId, setAddressId] = useState(deliverable[0]?.id ?? 0);
+  const [addressId, setAddressId] = useState((deliverable.find((a) => a.id === preferredAddressId) ?? deliverable[0])?.id ?? 0);
   const [promo, setPromo] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -134,10 +134,13 @@ export function CheckoutForm({ initialCart, addresses, customerId }: { initialCa
               </option>
             ))}
           </select>
+          <Link href="/addresses?back=checkout" className="small" data-testid="checkout-add-address">
+            + Інша адреса (обрати на карті)
+          </Link>
         </label>
         {deliverable.length === 0 ? (
           <div className="alert alert-danger small" data-testid="checkout-out-of-zone">
-            {cart.restaurant?.name ?? "Ресторан"} не доставляє на жодну з ваших адрес. <Link href="/">Обрати ресторан поруч</Link>
+            {cart.restaurant?.name ?? "Ресторан"} не доставляє на жодну з ваших адрес. <Link href="/addresses?back=checkout">Додати адресу в зоні доставки</Link> або <Link href="/">обрати ресторан поруч</Link>.
           </div>
         ) : null}
         <label>

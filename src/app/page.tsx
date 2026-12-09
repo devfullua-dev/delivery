@@ -3,7 +3,7 @@ import Form from "next/form";
 import Link from "next/link";
 import { CityMap } from "@/components/CityMap";
 import { AutoSubmit } from "@/components/AutoSubmit";
-import { db } from "@/lib/db";
+import { listAddresses } from "@/lib/domain/addresses";
 import { formatHours, listCuisines, searchRestaurants } from "@/lib/domain/catalog";
 import { LANDMARKS } from "@/lib/geo";
 import { getViewer } from "@/lib/session";
@@ -24,14 +24,7 @@ export default async function HomePage({ searchParams }: { searchParams: SP }) {
   const cuisine = one(sp.cuisine);
   let at = one(sp.at);
 
-  const addresses =
-    viewer?.role === "customer"
-      ? await db.read<{ id: number; label: string; street: string; lat: number; lng: number }>(
-          "customer_addresses.byUser",
-          "SELECT id, label, street, lat, lng FROM customer_addresses WHERE user_id = $1 ORDER BY id",
-          [viewer.id],
-        )
-      : [];
+  const addresses = viewer?.role === "customer" ? await listAddresses(viewer.id) : [];
   if (!at && addresses[0]) at = `addr-${addresses[0].id}`;
   let point: { lat: number; lng: number; label: string } | null = null;
   if (at.startsWith("addr-")) {
@@ -81,6 +74,11 @@ export default async function HomePage({ searchParams }: { searchParams: SP }) {
               ))}
             </optgroup>
           </select>
+          {viewer?.role === "customer" ? (
+            <Link href="/addresses" className="small" data-testid="add-address">
+              + Додати іншу адресу
+            </Link>
+          ) : null}
         </label>
         <label>
           Ресторан або страва
