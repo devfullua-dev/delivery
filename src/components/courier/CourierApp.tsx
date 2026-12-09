@@ -302,7 +302,7 @@ export function CourierApp({ courierId, name }: { courierId: number; name: strin
       ) : null}
 
       <CityMap fit={markers.length > 1} height={300} markers={markers} />
-      <label className="row small" style={{ flexDirection: "row", alignItems: "center" }}>
+      <label className="small" style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
         <input
           type="checkbox"
           checked={demoGps}
@@ -310,8 +310,9 @@ export function CourierApp({ courierId, name }: { courierId: number; name: strin
             setDemoGps(e.target.checked);
             await kv.set("demoGps", e.target.checked);
           }}
+          style={{ marginTop: 3 }}
         />
-        Демо-GPS (рух до цілі симулюється). Вимкніть, щоб використовувати GPS телефона.
+        <span>Демо-GPS (рух до цілі симулюється). Вимкніть, щоб використовувати GPS телефона.</span>
       </label>
     </div>
   );

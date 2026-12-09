@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 import { customerOrders } from "@/lib/domain/access";
 import { STATUS_LABEL } from "@/lib/domain/status";
 import { formatUAH } from "@/lib/money";
+import { requireRole } from "@/lib/guard";
 import { getViewer } from "@/lib/session";
 import { fmtDateTime, statusBadgeClass } from "@/lib/ui";
 
@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 
 export default async function OrdersPage() {
   const viewer = await getViewer();
-  if (!viewer || viewer.role !== "customer") redirect("/login");
+  requireRole(viewer, "customer", "/orders");
   const orders = await customerOrders(viewer.id);
   return (
     <div className="stack">

@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import { redirect } from "next/navigation";
 import { listAddresses } from "@/lib/domain/addresses";
 import { getCart } from "@/lib/domain/cart";
 import { getRestaurant } from "@/lib/domain/catalog";
+import { requireRole } from "@/lib/guard";
 import { getViewer } from "@/lib/session";
 import { cuisineColor } from "@/lib/ui";
 import { AddressForm } from "./AddressForm";
@@ -14,7 +14,7 @@ type SP = Promise<Record<string, string | string[] | undefined>>;
 
 export default async function AddressesPage({ searchParams }: { searchParams: SP }) {
   const viewer = await getViewer();
-  if (!viewer || viewer.role !== "customer") redirect("/login");
+  requireRole(viewer, "customer", "/addresses");
   const back = (await searchParams).back === "checkout" ? "checkout" : "home";
   const [addresses, cart] = await Promise.all([listAddresses(viewer.id), getCart(viewer.id)]);
   // When coming from checkout, show the zone of the restaurant in the cart so the point can be picked inside it.

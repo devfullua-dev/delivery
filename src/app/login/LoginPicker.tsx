@@ -19,9 +19,9 @@ const GROUPS: { role: LoginUser["role"]; title: string; home: string }[] = [
   { role: "operator", title: "Оператори підтримки (2)", home: "/support" },
 ];
 
-export function LoginPicker({ users }: { users: LoginUser[] }) {
+export function LoginPicker({ users, initialRole = "customer", next = null }: { users: LoginUser[]; initialRole?: LoginUser["role"]; next?: string | null }) {
   const router = useRouter();
-  const [role, setRole] = useState<LoginUser["role"]>("customer");
+  const [role, setRole] = useState<LoginUser["role"]>(initialRole);
   const [q, setQ] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
@@ -34,7 +34,7 @@ export function LoginPicker({ users }: { users: LoginUser[] }) {
     setError(null);
     try {
       await api("/api/auth/login", { method: "POST", json: { userId: u.id } });
-      router.push(GROUPS.find((g) => g.role === u.role)?.home ?? "/");
+      router.push(next && u.role === initialRole ? next : GROUPS.find((g) => g.role === u.role)?.home ?? "/");
       router.refresh();
     } catch (e) {
       setError(e instanceof ApiRequestError ? e.message : "Не вдалося увійти");

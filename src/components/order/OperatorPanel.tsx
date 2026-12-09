@@ -2,12 +2,12 @@
 
 import { useState } from "react";
 import type { OrderView } from "@/lib/domain/access";
-import { STATUS_LABEL, type OrderStatus } from "@/lib/domain/status";
+import { ACTOR_LABEL, EVENT_KIND_LABEL, eventReasonLabel, STATUS_LABEL, type OrderStatus } from "@/lib/domain/status";
 import { api, uuid } from "@/lib/client";
 import { formatUAH } from "@/lib/money";
 import { fmtDateTime } from "@/lib/ui";
 
-const label = (s: string | null) => (s ? STATUS_LABEL[s as OrderStatus] ?? s : "—");
+const label = (s: string | null) => (s ? STATUS_LABEL[s as OrderStatus] ?? s : "Створено");
 
 export function OperatorPanel({ order, onChanged }: { order: OrderView; onChanged: () => Promise<void> }) {
   const [reason, setReason] = useState("");
@@ -120,12 +120,12 @@ export function OperatorPanel({ order, onChanged }: { order: OrderView; onChange
                         {label(e.from)} → <b>{label(e.to)}</b>
                       </>
                     ) : (
-                      <span className={e.kind === "conflict" ? "badge badge-danger" : "badge"}>{e.kind}</span>
+                      <span className={e.kind === "conflict" ? "badge badge-danger" : "badge"}>{EVENT_KIND_LABEL[e.kind] ?? e.kind}</span>
                     )}
-                    {e.reason ? <div className="tiny muted">{e.reason}</div> : null}
+                    {e.reason ? <div className="tiny muted">{eventReasonLabel(e.reason)}</div> : null}
                   </td>
                   <td className="small">
-                    {e.actorRole}
+                    {ACTOR_LABEL[e.actorRole] ?? e.actorRole}
                     {e.actorId ? ` #${e.actorId}` : ""}
                   </td>
                   <td className="small"><span className="badge">{e.instance}</span></td>

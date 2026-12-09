@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { redirect } from "next/navigation";
+import { requireRole } from "@/lib/guard";
 import { getViewer } from "@/lib/session";
 import { Reports } from "./Reports";
 
@@ -8,6 +8,6 @@ export const dynamic = "force-dynamic";
 
 export default async function ReportsPage() {
   const viewer = await getViewer();
-  if (!viewer || viewer.role !== "operator") redirect("/login");
+  requireRole(viewer, "operator", "/support/reports");
   return <Reports />;
 }

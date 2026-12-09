@@ -40,7 +40,7 @@ export default async function RestaurantPage({ params }: { params: Params }) {
           <p className="small" style={{ margin: 0 }}>{r.description}</p>
         </div>
         <div style={{ width: 220 }} className="hide-mobile">
-          <CityMap fit height={150} zones={[{ points: r.zone, color: cuisineColor(r.cuisine) }]} markers={[{ lat: r.lat, lng: r.lng, color: cuisineColor(r.cuisine), shape: "square", size: 5 }]} />
+          <CityMap fit height={440} zones={[{ points: r.zone, color: cuisineColor(r.cuisine) }]} markers={[{ lat: r.lat, lng: r.lng, color: cuisineColor(r.cuisine), shape: "square", size: 5 }]} />
           <div className="tiny muted" style={{ textAlign: "center" }}>Зона доставки</div>
         </div>
       </div>

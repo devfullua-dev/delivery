@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 export default async function OrderPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const viewer = await getViewer();
-  if (!viewer) redirect("/login");
+  if (!viewer) redirect(`/login?next=${encodeURIComponent(`/orders/${id}`)}`);
   const view = await getOrderView(viewer, id);
   if (!view) notFound(); // foreign order => 404, indistinguishable from a missing one
   return <OrderTracker initial={view} />;

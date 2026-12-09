@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
-import { redirect } from "next/navigation";
 import { addressesForRestaurant } from "@/lib/domain/catalog";
 import { getCart } from "@/lib/domain/cart";
+import { requireRole } from "@/lib/guard";
 import { getViewer } from "@/lib/session";
 import { CheckoutForm } from "./CheckoutForm";
 
@@ -13,7 +13,7 @@ type SP = Promise<Record<string, string | string[] | undefined>>;
 export default async function CheckoutPage({ searchParams }: { searchParams: SP }) {
   const preferred = Number((await searchParams).address) || null;
   const viewer = await getViewer();
-  if (!viewer || viewer.role !== "customer") redirect("/login");
+  requireRole(viewer, "customer", "/checkout");
   const cart = await getCart(viewer.id);
   const addresses = await addressesForRestaurant(viewer.id, cart.restaurant?.id ?? null);
   return (
