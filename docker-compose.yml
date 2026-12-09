@@ -1,0 +1,111 @@
+name: delivery
+
+x-app-env: &app-env
+  DATABASE_URL: postgres://delivery:delivery@postgres:5432/delivery
+  REDIS_URL: redis://redis:6379
+  SESSION_SECRET: ${SESSION_SECRET:-compose-demo-secret-change-me}
+  STORAGE_READ_DELAY_MS: ${STORAGE_READ_DELAY_MS:-150}
+  STORAGE_WRITE_DELAY_MS: ${STORAGE_WRITE_DELAY_MS:-250}
+  PAYMENT_LATENCY_MS: ${PAYMENT_LATENCY_MS:-1500}
+  PAYMENT_FAIL_RATE: ${PAYMENT_FAIL_RATE:-0}
+  RESTAURANT_TIMEOUT_MS: ${RESTAURANT_TIMEOUT_MS:-180000}
+  COURIER_OFFER_TIMEOUT_MS: ${COURIER_OFFER_TIMEOUT_MS:-30000}
+  UPLOAD_DIR: /data/uploads
+  DB_POOL_SIZE: ${DB_POOL_SIZE:-25}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: delivery
+      POSTGRES_PASSWORD: delivery
+      POSTGRES_DB: delivery
+    command: ["postgres", "-c", "max_connections=200"]
+    ports: ["${POSTGRES_PORT:-5440}:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U delivery -d delivery"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports: ["${REDIS_PORT:-6390}:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # One-shot: migrations + idempotent seed. App instances start only after it succeeds.
+  migrate:
+    build: .
+    image: delivery-app:latest
+    command: ["node", "dist-scripts/setup.mjs"]
+    environment:
+      <<: *app-env
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
+  app1:
+    image: delivery-app:latest
+    environment:
+      <<: *app-env
+      INSTANCE_ID: app1
+    volumes: [uploads:/data/uploads]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_started }
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  app2:
+    image: delivery-app:latest
+    environment:
+      <<: *app-env
+      INSTANCE_ID: app2
+    volumes: [uploads:/data/uploads]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_started }
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  lb:
+    image: nginx:1.27-alpine
+    volumes: ["./nginx/nginx.conf:/etc/nginx/nginx.conf:ro"]
+    ports: ["${APP_PORT:-8090}:80"]
+    depends_on:
+      app1: { condition: service_started }
+      app2: { condition: service_started }
+    restart: unless-stopped
+
+  # Courier simulator: 20 couriers using the same HTTP endpoints as /courier.
+  # Disable: SIMULATOR_ENABLED=false docker compose up   (or: docker compose stop simulator)
+  simulator:
+    image: delivery-app:latest
+    command: ["node", "dist-scripts/simulator.mjs"]
+    environment:
+      BASE_URL: http://lb
+      SIMULATOR_ENABLED: ${SIMULATOR_ENABLED:-true}
+      SIM_COURIERS: ${SIM_COURIERS:-20}
+      SIM_SPEED_MPS: ${SIM_SPEED_MPS:-120}
+    depends_on:
+      app1: { condition: service_healthy }
+      app2: { condition: service_healthy }
+    restart: on-failure
+
+volumes:
+  pgdata:
+  uploads:

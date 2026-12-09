@@ -1,0 +1,12 @@
+node_modules
+.next
+dist-scripts
+.git
+.env
+.env.*
+data
+uploads
+playwright-report
+test-results
+coverage
+*.log

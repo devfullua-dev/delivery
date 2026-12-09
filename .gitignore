@@ -1,0 +1,31 @@
+# deps
+node_modules/
+.pnpm-store/
+
+# next / build
+.next/
+out/
+dist-scripts/
+*.tsbuildinfo
+next-env.d.ts
+
+# env & secrets
+.env
+.env.*
+!.env.example
+
+# runtime data
+data/
+uploads/
+
+# tests
+coverage/
+playwright-report/
+test-results/
+blob-report/
+
+# misc
+.DS_Store
+*.log
+.vscode/
+.idea/
