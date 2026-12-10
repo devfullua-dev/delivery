@@ -35,6 +35,20 @@ describe("safeNextPath", () => {
     expect(safeNextPath(v)).toBe(want);
   });
 
+  // URL normalisation turns these into "//evil.example" (another host) — the RESULT must be checked.
+  it.each(["/..//evil.example", "/a/..//evil.example", "/./%2e%2e//evil.example", "/%2e%2e//evil.example", "/.//evil.example", "/a/b/../..//evil", "/..%2f%2fevil.example", "/..%2F%2Fevil.example", "/..%5C%5Cevil"])(
+    "does not let dot segments produce a protocol-relative path: %j",
+    (v) => {
+      const r = safeNextPath(v);
+      expect(r).toBe("/");
+      expect(new URL(r, "https://shop.test").host).toBe("shop.test");
+    },
+  );
+
+  it("still resolves harmless dot segments", () => {
+    expect(safeNextPath("/a/../orders")).toBe("/orders");
+  });
+
   it("rejects non-strings", () => {
     expect(safeNextPath(undefined)).toBe("/");
     expect(safeNextPath(["/orders"])).toBe("/");
