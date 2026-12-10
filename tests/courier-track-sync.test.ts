@@ -103,3 +103,18 @@ describe("server accepts late track points", () => {
     expect(r!.n).toBe(12);
   });
 });
+
+describe("courier screen = server state + queued actions", async () => {
+  const { withPendingActions } = await import("@/components/courier/overlay");
+  const base = { onShift: true, offer: null, position: null, activeOrder: { id: "5", status: "courier_to_restaurant" } } as unknown as Parameters<typeof withPendingActions>[0];
+
+  it("a late server answer does not undo a queued pickup (deliver stays possible)", () => {
+    expect(withPendingActions(base, [{ orderId: "5", kind: "pickup" }])?.activeOrder?.status).toBe("in_transit");
+  });
+  it("a queued deliver hides the order (and the customer's phone/address)", () => {
+    expect(withPendingActions(base, [{ orderId: "5", kind: "pickup" }, { orderId: "5", kind: "deliver" }])?.activeOrder).toBeNull();
+  });
+  it("actions of other orders do not matter", () => {
+    expect(withPendingActions(base, [{ orderId: "9", kind: "deliver" }])).toBe(base);
+  });
+});

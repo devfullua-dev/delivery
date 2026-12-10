@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CourierState } from "@/lib/domain/courier";
+import { withPendingActions } from "./overlay";
 import { STATUS_LABEL } from "@/lib/domain/status";
 import { uuid } from "@/lib/client";
 import { distanceM } from "@/lib/geo";
@@ -203,7 +204,7 @@ export function CourierApp({ courierId, name }: { courierId: number; name: strin
     await kv.set("notices", left);
   };
 
-  const s = state;
+  const s = withPendingActions(state, pending);
   const pendingFor = (orderId: string) => pending.filter((p) => p.orderId === orderId);
   const offerLeft = s?.offer ? Math.max(0, Math.round((Date.parse(s.offer.expires_at) - now) / 1000)) : 0;
   const markers: MapMarker[] = [];
