@@ -1,4 +1,5 @@
 import { Redis } from "ioredis";
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { config } from "./config";
 import { errMessage, log } from "./log";
@@ -15,7 +16,14 @@ const g = globalThis as unknown as {
   __redisSub?: Redis;
   __bus?: EventEmitter;
   __redisWasDown?: boolean;
+  __redisRecoverHooks?: Set<() => void>;
+  __cacheInflight?: Map<string, Promise<unknown>>;
 };
+
+/** Run `fn` every time the Redis connection comes back after an outage (e.g. to drop caches written before it). */
+export function onRedisRecovered(fn: () => void): void {
+  (g.__redisRecoverHooks ??= new Set()).add(fn);
+}
 
 function make(name: string, extra: { autoResubscribe?: boolean } = {}): Redis {
   const r = new Redis(config.redisUrl(), {
@@ -28,8 +36,12 @@ function make(name: string, extra: { autoResubscribe?: boolean } = {}): Redis {
     lazyConnect: false,
   });
   r.on("ready", () => {
-    if (g.__redisWasDown) log.info("redis.recovered", { conn: name });
+    const wasDown = g.__redisWasDown === true;
     g.__redisWasDown = false;
+    if (wasDown) {
+      log.info("redis.recovered", { conn: name });
+      if (name === "cmd") for (const fn of g.__redisRecoverHooks ?? []) fn();
+    }
   });
   r.on("error", (e: Error) => {
     if (!g.__redisWasDown) log.warn("redis.unavailable", { conn: name, error: e.message });
@@ -108,19 +120,69 @@ export function subscribe(topic: string, fn: (e: LiveEvent) => void): () => void
   };
 }
 
-/** Read-through JSON cache with TTL; transparently bypassed when Redis is unavailable. */
-export async function cached<T>(key: string, ttlSec: number, load: () => Promise<T>): Promise<T> {
+const MISS = Symbol("miss");
+const LOCK_TTL_MS = 5000;
+const WAIT_STEP_MS = 25;
+
+async function getJSON<T>(key: string): Promise<T | typeof MISS> {
   const hit = await tryRedis("cache.get", (r) => r.get(key), null);
-  if (hit) {
-    try {
-      return JSON.parse(hit) as T;
-    } catch {
-      /* fallthrough */
+  if (hit === null) return MISS;
+  try {
+    return JSON.parse(hit) as T;
+  } catch {
+    return MISS;
+  }
+}
+
+/**
+ * Read-through JSON cache with TTL and request coalescing (single-flight):
+ * - N concurrent misses of the same key in one process share ONE load (in-flight promise);
+ * - across instances, only the holder of `lock:<key>` (SET NX PX) loads; the others wait for the
+ *   value to appear in Redis (up to the lock TTL) instead of hitting the slow storage too;
+ * - Redis down => no shared cache, but in-process coalescing still applies.
+ * Logs `cache.load` (ms of the real load) and `cache.coalesced` (who waited instead of loading).
+ */
+export async function cached<T>(key: string, ttlSec: number, load: () => Promise<T>): Promise<T> {
+  const hit = await getJSON<T>(key);
+  if (hit !== MISS) return hit;
+  const inflight = (g.__cacheInflight ??= new Map());
+  const running = inflight.get(key);
+  if (running) {
+    log.info("cache.coalesced", { key, scope: "process" });
+    return running as Promise<T>;
+  }
+  const p = loadOnce(key, ttlSec, load).finally(() => inflight.delete(key));
+  inflight.set(key, p);
+  return p;
+}
+
+async function loadOnce<T>(key: string, ttlSec: number, load: () => Promise<T>): Promise<T> {
+  const lockKey = `lock:${key}`;
+  const token = randomUUID();
+  const started = Date.now();
+  const got = await tryRedis("cache.lock", (r) => r.set(lockKey, token, "PX", LOCK_TTL_MS, "NX"), "no-redis" as const);
+  if (got === null) {
+    // Another instance is loading this key right now: wait for its result.
+    while (Date.now() - started < LOCK_TTL_MS) {
+      await new Promise((r) => setTimeout(r, WAIT_STEP_MS));
+      const v = await getJSON<T>(key);
+      if (v !== MISS) {
+        log.info("cache.coalesced", { key, scope: "instances", ms: Date.now() - started });
+        return v;
+      }
+      if (!redisReady()) break;
     }
   }
-  const value = await load();
-  await tryRedis("cache.set", (r) => r.set(key, JSON.stringify(value), "EX", ttlSec), null);
-  return value;
+  try {
+    const value = await load();
+    await tryRedis("cache.set", (r) => r.set(key, JSON.stringify(value), "EX", ttlSec), null);
+    log.info("cache.load", { key, ms: Date.now() - started, shared: got === "OK" });
+    return value;
+  } finally {
+    if (got === "OK") {
+      await tryRedis("cache.unlock", (r) => r.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0", 1, lockKey, token), 0);
+    }
+  }
 }
 
 export async function invalidate(...keys: string[]): Promise<void> {
