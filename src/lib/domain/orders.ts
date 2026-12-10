@@ -143,7 +143,7 @@ export async function transition(q: Q, t: TransitionInput): Promise<(OrderRow & 
 
 /** Notify every interested party; events are hints, clients re-fetch authoritative state. */
 export async function announce(o: Pick<OrderRow, "id" | "status" | "restaurant_id" | "courier_id" | "customer_id">): Promise<void> {
-  const ev = { type: "order", orderId: String(o.id), status: o.status };
+  const ev = { type: "order", orderId: String(o.id), status: o.status, courierId: o.courier_id ?? null };
   await Promise.all([
     publish(`order:${o.id}`, ev),
     publish(`kitchen:${o.restaurant_id}`, ev),

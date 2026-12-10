@@ -1,20 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CityMap, type MapMarker } from "@/components/CityMap";
 import { LiveBadge, useLive } from "@/components/useLive";
 import { STATUS_LABEL, type OrderStatus } from "@/lib/domain/status";
 import { api } from "@/lib/client";
+import { applyOpsEvents, LIVE_FLUSH_MS, LIVE_RELOAD_MIN_MS, type LiveMap, type OpsEvent } from "@/lib/live-map";
 import { formatUAH } from "@/lib/money";
 import { fmtDateTime, fmtTime, statusBadgeClass } from "@/lib/ui";
 
 interface Found { id: string; status: OrderStatus; created_at: string; total: number; customer_phone: string; customer_name: string; restaurant_name: string }
-interface Live {
-  couriers: { courierId: number; name: string; lat: number; lng: number; at: string; orderId: string | null; status: OrderStatus | null }[];
-  orders: { id: string; status: OrderStatus; courier_id: number | null; delivery_lat: number; delivery_lng: number; restaurant_name: string; r_lat: number; r_lng: number }[];
-  at: string;
-}
+type Live = LiveMap;
 
 export function SupportDesk() {
   const [q, setQ] = useState("");
@@ -22,26 +19,61 @@ export function SupportDesk() {
   const [live, setLive] = useState<Live | null>(null);
   const [searching, setSearching] = useState(false);
 
+  // Full snapshot: on open, then only when events cannot be applied in place — and never more
+  // often than LIVE_RELOAD_MIN_MS (one tab used to re-fetch everything on every event, ~5–6 req/s).
+  const lastLoad = useRef(0);
+  const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadLive = useCallback(async () => {
+    lastLoad.current = Date.now();
     try {
       setLive(await api<Live>("/api/support/live"));
     } catch {
       /* keep */
     }
   }, []);
+  const requestReload = useCallback(() => {
+    if (reloadTimer.current) return; // one reload already scheduled
+    const wait = Math.max(0, lastLoad.current + LIVE_RELOAD_MIN_MS - Date.now());
+    reloadTimer.current = setTimeout(() => {
+      reloadTimer.current = null;
+      void loadLive();
+    }, wait);
+  }, [loadLive]);
   useEffect(() => {
     void loadLive();
+    return () => {
+      if (reloadTimer.current) clearTimeout(reloadTimer.current);
+    };
   }, [loadLive]);
+
+  // Events are buffered and applied in one batch every LIVE_FLUSH_MS (one render, no request).
+  const pending = useRef<OpsEvent[]>([]);
+  const liveRef = useRef<Live | null>(null);
+  useEffect(() => {
+    liveRef.current = live;
+  }, [live]);
+  useEffect(() => {
+    const t = setInterval(() => {
+      if (pending.current.length === 0) return;
+      const batch = pending.current;
+      pending.current = [];
+      const cur = liveRef.current;
+      if (!cur) return; // first snapshot not loaded yet: it will include these changes
+      const r = applyOpsEvents(cur, batch);
+      liveRef.current = r.map;
+      setLive(r.map);
+      if (r.needsReload) requestReload();
+    }, LIVE_FLUSH_MS);
+    return () => clearInterval(t);
+  }, [requestReload]);
 
   const status = useLive(
     ["ops"],
     (m) => {
-      if (m.type === "pos" && typeof m.courierId === "number" && typeof m.lat === "number" && typeof m.lng === "number" && typeof m.at === "string") {
-        const { courierId, lat, lng, at } = m as unknown as { courierId: number; lat: number; lng: number; at: string };
-        setLive((cur) => (cur ? { ...cur, couriers: cur.couriers.map((c) => (c.courierId === courierId ? { ...c, lat, lng, at } : c)) } : cur));
-      } else void loadLive();
+      pending.current.push(m as OpsEvent);
     },
-    { onPoll: () => void loadLive(), pollMs: 4000, safetyMs: 10000 },
+    // Redis/SSE down => snapshot every 4 s; healthy => safety refresh every 30 s.
+    { onPoll: () => void loadLive(), pollMs: 4000, safetyMs: 30000 },
   );
 
   const search = async (e: React.FormEvent) => {
