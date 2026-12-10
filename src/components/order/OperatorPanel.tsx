@@ -85,7 +85,7 @@ export function OperatorPanel({ order, onChanged }: { order: OrderView; onChange
         </div>
         {msg ? <div className={`alert small ${msg.ok ? "alert-ok" : "alert-danger"}`} data-testid="op-msg">{msg.text}</div> : null}
         {order.refundFailures?.map((f) => (
-          <div key={f.at} className="alert alert-danger small" data-testid="op-refund-failed">
+          <div key={f.id} className="alert alert-danger small" data-testid="op-refund-failed">
             {fmtDateTime(f.at)}: повернення {formatUAH(f.amount)} не виконано. {f.error}
           </div>
         ))}

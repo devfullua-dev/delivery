@@ -19,7 +19,7 @@ export const POST = route(["courier"], async ({ req, viewer }) => {
   if (!form) throw badRequest("Очікується multipart/form-data");
   const metaRaw = form.get("meta");
   if (typeof metaRaw !== "string") throw badRequest("Немає meta");
-  let meta: { id?: string; orderId?: string; kind?: string; clientAt?: string; sentAt?: unknown; courierId?: unknown };
+  let meta: { id?: string; orderId?: string; kind?: string; clientAt?: string; clockOffsetMs?: unknown; sentAt?: unknown; courierId?: unknown };
   try {
     meta = JSON.parse(metaRaw) as typeof meta;
   } catch {
@@ -41,6 +41,6 @@ export const POST = route(["courier"], async ({ req, viewer }) => {
       await writeFile(uploadPath(photoName), Buffer.from(await photo.arrayBuffer()));
     }
   }
-  const res = await applyCourierAction(viewer!.id, { id: meta.id, orderId: meta.orderId, kind: meta.kind as ActionKind, clientAt: new Date(meta.clientAt), sentAt: typeof meta.sentAt === "string" ? meta.sentAt : null, photo: photoName });
+  const res = await applyCourierAction(viewer!.id, { id: meta.id, orderId: meta.orderId, kind: meta.kind as ActionKind, clientAt: new Date(meta.clientAt), clockOffsetMs: typeof meta.clockOffsetMs === "number" ? meta.clockOffsetMs : null, sentAt: typeof meta.sentAt === "string" ? meta.sentAt : null, photo: photoName });
   return json(res);
 });

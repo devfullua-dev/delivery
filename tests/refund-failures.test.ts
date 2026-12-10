@@ -47,6 +47,17 @@ describe("refunds on old orders and provider refusals", () => {
     expect(j!.n).toBe(0);
   });
 
+  it("many concurrent refunds do not deadlock the connection pool", async () => {
+    const orderId = await deliveredOrder(429);
+    const n = 40; // more than DB_POOL_SIZE: each transaction must not need a second connection
+    const all = Promise.all(Array.from({ length: n }, () => operatorRefund({ orderId, amount: 100, clientKey: randomUUID(), operatorId: 1, reason: "t" }).catch((e: unknown) => e)));
+    const res = await Promise.race([all, new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 60_000))]);
+    expect(res).not.toBe("timeout");
+    await drainRefunds(orderId, 30_000);
+    const [o] = await db.read<{ refunded_amount: number }>("t", "SELECT refunded_amount FROM orders WHERE id = $1", [orderId]);
+    expect(o!.refunded_amount).toBe(n * 100);
+  }, 120_000);
+
   it("a provider refusal is final and visible: job failed, amount released, operator sees why", async () => {
     const orderId = await deliveredOrder(430);
     // The provider already refunded this charge in full (e.g. through its own dashboard): our refund is refused.

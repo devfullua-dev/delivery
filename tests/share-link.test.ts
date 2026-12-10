@@ -21,6 +21,12 @@ describe("shareable restaurant search link", () => {
     expect(formatLl(home)).toMatch(/^\d+\.\d{4},\d+\.\d{4}$/);
   });
 
+  it("an exact point from an old link is replaced by its cell (no re-sharing of a home)", () => {
+    const cell = formatLl(parseLl("50.40751,30.46836")!);
+    expect(canonicalSearch(new URLSearchParams("at=addr-1&ll=50.40751,30.46836"), "addr-1", cell)).toBe(new URLSearchParams({ at: "addr-1", ll: cell }).toString());
+    expect(formatLl(parseLl(cell)!)).toBe(cell); // snapping is idempotent => no redirect loop
+  });
+
   it("already canonical => no redirect (no loops)", () => {
     expect(canonicalSearch(new URLSearchParams("at=addr-7&ll=50.45012,30.52340&q=x"), "addr-7", "50.45012,30.52340")).toBeNull();
     expect(canonicalSearch(new URLSearchParams("at=lm-maidan"), "lm-maidan", null)).toBeNull();

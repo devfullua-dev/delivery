@@ -35,7 +35,7 @@ export interface OrderView {
   track: { lat: number; lng: number; at: string }[] | null;
   photos: string[] | null;
   /** Operators only: refunds the payment provider refused (the amount is free to refund again). */
-  refundFailures: { amount: number; error: string; at: string }[] | null;
+  refundFailures: { id: string; amount: number; error: string; at: string }[] | null;
 }
 
 interface Raw {
@@ -126,12 +126,12 @@ export async function getOrderView(viewer: Viewer, orderId: string): Promise<Ord
       ),
       db.read<{ lat: number; lng: number; recorded_at: Date }>("courier_track.byOrder", "SELECT lat, lng, recorded_at FROM courier_track WHERE order_id = $1 ORDER BY recorded_at", [orderId]),
       db.read<{ photo: string }>("courier_actions.photos", "SELECT photo FROM courier_actions WHERE order_id = $1 AND photo IS NOT NULL ORDER BY received_at", [orderId]),
-      db.read<{ amount: number; last_error: string | null; failed_at: Date }>("refund_jobs.failedByOrder", "SELECT amount, last_error, failed_at FROM refund_jobs WHERE order_id = $1 AND status = 'failed' ORDER BY failed_at", [orderId]),
+      db.read<{ id: string; amount: number; last_error: string | null; failed_at: Date }>("refund_jobs.failedByOrder", "SELECT id::text, amount, last_error, failed_at FROM refund_jobs WHERE order_id = $1 AND status = 'failed' ORDER BY failed_at", [orderId]),
     ]);
     view.events = events.map((e) => ({ id: e.id, at: e.at.toISOString(), clientAt: iso(e.client_at), kind: e.kind, from: e.from_status, to: e.to_status, actorRole: e.actor_role, actorId: e.actor_id, reason: e.reason, instance: e.instance, details: e.details }));
     view.track = track.map((t) => ({ lat: t.lat, lng: t.lng, at: t.recorded_at.toISOString() }));
     view.photos = photos.map((p) => p.photo);
-    view.refundFailures = failures.map((f) => ({ amount: f.amount, error: refundErrorText(f.last_error), at: f.failed_at.toISOString() }));
+    view.refundFailures = failures.map((f) => ({ id: f.id, amount: f.amount, error: refundErrorText(f.last_error), at: f.failed_at.toISOString() }));
   } else if (kind === "customer" && o.status === "delivered") {
     const photos = await db.read<{ photo: string }>("courier_actions.photos", "SELECT photo FROM courier_actions WHERE order_id = $1 AND photo IS NOT NULL AND result = 'applied'", [orderId]);
     view.photos = photos.map((p) => p.photo);

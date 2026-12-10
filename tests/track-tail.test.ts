@@ -84,7 +84,8 @@ describe("delivery track ends at the real delivery time", () => {
     const during = [50, 100, 150].map((d, i) => ({ lat: 50.45, lng: 30.52 + i / 1000, recordedAt: phone(t0 + d) }));
     const after = [250, 300, 350].map((d, i) => ({ lat: 50.46, lng: 30.6 + i / 1000, recordedAt: phone(t0 + d) }));
     await recordLocations(COURIER, [...during, ...after], { sentAt: phone(Date.now()) });
-    await applyCourierAction(COURIER, { id: randomUUID(), orderId: o.orderId, kind: "deliver", clientAt: new Date(t0 + 200 + skew), sentAt: phone(Date.now()), photo: "p.jpg" });
+    // The app measured server − device on GET /api/courier/clock.
+    await applyCourierAction(COURIER, { id: randomUUID(), orderId: o.orderId, kind: "deliver", clientAt: new Date(t0 + 200 + skew), clockOffsetMs: -skew, photo: "p.jpg" });
 
     const [ord] = await db.read<{ delivered_at: Date }>("t", "SELECT delivered_at FROM orders WHERE id = $1", [o.orderId]);
     expect(Math.abs(ord!.delivered_at.getTime() - (t0 + 200))).toBeLessThan(1500); // real delivery time
@@ -92,5 +93,20 @@ describe("delivery track ends at the real delivery time", () => {
     const inRide = track.filter((p) => p.recorded_at.getTime() <= t0 + 200 + 1500);
     expect(inRide.length).toBe(track.length); // no tail
     expect(track.length).toBeGreaterThanOrEqual(3); // no holes: the 3 ride points stay
+  });
+
+  it("a slow photo upload is not mistaken for clock skew", async () => {
+    const o = await placeOrder(await createCustomer());
+    await setCouriers([{ id: COURIER, ...(await restaurantPos()) }]);
+    await toSearching(o.orderId);
+    await createOffers();
+    const [off] = await db.read<{ id: string }>("t", "SELECT id FROM courier_offers WHERE order_id = $1 AND state = 'pending'", [o.orderId]);
+    await acceptOffer(COURIER, off!.id);
+    await applyCourierAction(COURIER, { id: randomUUID(), orderId: o.orderId, kind: "pickup", clientAt: new Date() });
+    // Correct phone clock; the 5 MB photo took 15 s to upload, so sentAt is 15 s old on arrival.
+    const deliveredAt = new Date(Date.now() - 20_000);
+    await applyCourierAction(COURIER, { id: randomUUID(), orderId: o.orderId, kind: "deliver", clientAt: deliveredAt, clockOffsetMs: 40, sentAt: iso(Date.now() - 15_000), photo: "p.jpg" });
+    const [ord] = await db.read<{ delivered_at: Date }>("t", "SELECT delivered_at FROM orders WHERE id = $1", [o.orderId]);
+    expect(ord!.delivered_at.getTime()).toBe(deliveredAt.getTime());
   });
 });

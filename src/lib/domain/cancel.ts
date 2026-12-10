@@ -84,6 +84,9 @@ export interface RefundResult {
 export async function operatorRefund(p: { orderId: string; amount: number; clientKey: string; operatorId: number; reason: string }): Promise<RefundResult> {
   if (!Number.isInteger(p.amount) || p.amount <= 0) throw badRequest("Некоректна сума");
   const key = `refund:${p.orderId}:${p.clientKey}`;
+  // Ask the provider BEFORE the transaction: a call inside it would take a second connection from the
+  // same pool while holding one (and the order lock) — enough concurrent refunds would deadlock the pool.
+  const ch = await getCharge(chargeKey(p.orderId));
   const res = await db.tx("refund.operator", async (q) => {
     const locked = await q.write<{ status: OrderRow["status"]; paid_amount: number; refund_requested: number }>(
       "orders.lockForRefund",
@@ -102,9 +105,8 @@ export async function operatorRefund(p: { orderId: string; amount: number; clien
     if (!REFUNDABLE_STATUSES.has(o.status)) {
       throw conflict("INVALID_STATE", "Повернення доступне для доставленого або скасованого замовлення; активне замовлення спершу скасуйте");
     }
-    // Ask the provider first: without a completed charge there is nothing to refund, and the
-    // operator must hear it now, not find a job silently stuck in the queue.
-    const ch = await getCharge(chargeKey(p.orderId));
+    // Without a completed charge there is nothing to refund: the operator must hear it now, not find
+    // a job silently stuck in the queue. (Checked after the key lookup, so a retry still gets its answer.)
     if (!ch || ch.status !== "succeeded") {
       throw conflict("NO_CHARGE", ch ? "Списання за це замовлення не завершене — повертати нічого" : "У платіжного провайдера немає списання за це замовлення — повертати нічого");
     }

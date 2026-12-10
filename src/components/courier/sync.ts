@@ -76,10 +76,22 @@ export async function flushOutbox(courierId: number): Promise<SyncResult> {
     }
 
     const actions = items.filter((i): i is Extract<OutboxItem, { type: "action" }> => i.type === "action").sort((a, b) => a.seq! - b.seq!);
+    // Device clock offset, measured once per flush on a tiny request (not on the action request,
+    // whose photo upload time would look like clock skew).
+    let clockOffsetMs: number | null = null;
+    if (actions.length > 0) {
+      const t0 = Date.now();
+      const res = await send(() => ({ url: "/api/courier/clock", method: "GET", cache: "no-store" }));
+      if (!res) return { sent, online: false, authLost: false, notices };
+      if (await isAuthProblem(res)) return { sent, online: true, authLost: true, notices };
+      const t1 = Date.now();
+      const body = (await res.json().catch(() => null)) as { now?: unknown } | null;
+      if (res.ok && typeof body?.now === "number" && t1 - t0 < 10_000) clockOffsetMs = Math.round(body.now - (t0 + t1) / 2);
+    }
     for (const a of actions) {
       const res = await send(() => {
         const form = new FormData();
-        form.set("meta", JSON.stringify({ id: a.id, orderId: a.orderId, kind: a.kind, clientAt: a.clientAt, sentAt: new Date().toISOString(), courierId }));
+        form.set("meta", JSON.stringify({ id: a.id, orderId: a.orderId, kind: a.kind, clientAt: a.clientAt, clockOffsetMs, courierId }));
         if (a.photo) form.set("photo", a.photo, `${a.id}.jpg`);
         return { url: "/api/courier/actions", method: "POST", body: form };
       });

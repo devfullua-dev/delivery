@@ -19,8 +19,12 @@ describe("delivery photo ownership is checked before the file is stored", () => 
     expect(await mayStoreActionPhoto(420, randomUUID(), o.orderId)).toBe(false); // not his order
 
     const pickup = randomUUID();
-    await applyCourierAction(419, { id: pickup, orderId: o.orderId, kind: "pickup", clientAt: new Date() });
-    expect(await mayStoreActionPhoto(419, pickup, o.orderId)).toBe(true); // a re-send of his own action
+    await applyCourierAction(419, { id: pickup, orderId: o.orderId, kind: "pickup", clientAt: new Date(), photo: `${pickup}.jpg` });
+    expect(await mayStoreActionPhoto(419, pickup, o.orderId)).toBe(true); // a re-send of his own action with its photo
+    // A re-send never updates the stored action: if it has no photo (or was a conflict), no file is written.
+    const conflicted = randomUUID();
+    await applyCourierAction(419, { id: conflicted, orderId: o.orderId, kind: "pickup", clientAt: new Date() }); // already picked up
+    expect(await mayStoreActionPhoto(419, conflicted, o.orderId)).toBe(false);
     // Reusing someone else's action id would overwrite their photo file: refused.
     await expect(mayStoreActionPhoto(420, pickup, o.orderId)).rejects.toMatchObject({ code: "ACTION_ID_TAKEN" });
     await expect(mayStoreActionPhoto(419, pickup, "1")).rejects.toMatchObject({ code: "ACTION_ID_TAKEN" });

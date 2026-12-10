@@ -121,8 +121,12 @@ const MAX_SKEW_MS = 24 * 3600 * 1000;
  */
 export function deviceClockSkewMs(sentAt: string | null | undefined, serverNow = Date.now()): number {
   const sent = sentAt ? Date.parse(sentAt) : NaN;
-  const skewMs = Number.isNaN(sent) ? 0 : serverNow - sent;
-  return Math.abs(skewMs) < 2000 || Math.abs(skewMs) > MAX_SKEW_MS ? 0 : skewMs;
+  return Number.isNaN(sent) ? 0 : usableSkew(serverNow - sent);
+}
+
+/** Below 2 s it is network noise; above a day (or not a number) it is bogus. */
+function usableSkew(skewMs: number): number {
+  return !Number.isFinite(skewMs) || Math.abs(skewMs) < 2000 || Math.abs(skewMs) > MAX_SKEW_MS ? 0 : Math.round(skewMs);
 }
 
 /**
@@ -194,7 +198,12 @@ export interface CourierActionInput {
   orderId: string;
   kind: ActionKind;
   clientAt: Date;
-  /** Device time when the request was sent; used to correct `clientAt` for clock skew. */
+  /**
+   * Server time − device time, measured by the app on a tiny request (`GET /api/courier/clock`).
+   * Preferred over `sentAt`: an action carries a photo, and its upload time would look like skew.
+   */
+  clockOffsetMs?: number | null;
+  /** Fallback: device time when the request was sent (fine for small requests, e.g. the simulator). */
   sentAt?: string | null;
   photo?: string | null;
 }
@@ -212,23 +221,26 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * May a delivery photo for this action be written to disk? Checked BEFORE anything is stored, so a
  * courier can neither fill the shared volume with photos for other couriers' orders nor overwrite
  * another courier's photo (files are named by the action id):
- *  - re-sent action: the id must already belong to this courier and this order (else 409);
+ *  - re-sent action: the id must already belong to this courier and this order (else 409), and the
+ *    action must already reference its photo (a replay never updates the row, so no orphan files);
  *  - new action: the order must be assigned to this courier right now. If it is not (reassigned or
  *    taken away while offline) the photo is simply not stored — the action still goes through
  *    `applyCourierAction`, which records the conflict and explains it to the courier.
  */
 export async function mayStoreActionPhoto(courierId: number, actionId: string, orderId: string): Promise<boolean> {
   if (!UUID_RE.test(actionId)) throw badRequest("Некоректний id дії");
-  const [r] = await db.read<{ action_courier: number | null; action_order: string | null; order_courier: number | null }>(
+  const [r] = await db.read<{ action_courier: number | null; action_order: string | null; action_photo: string | null; order_courier: number | null }>(
     "courier.photoOwner",
-    `SELECT (SELECT courier_id FROM courier_actions WHERE id = $1) AS action_courier,
-            (SELECT order_id::text FROM courier_actions WHERE id = $1) AS action_order,
-            (SELECT courier_id FROM orders WHERE id = $2) AS order_courier`,
+    `SELECT a.courier_id AS action_courier, a.order_id::text AS action_order, a.photo AS action_photo,
+            (SELECT courier_id FROM orders WHERE id = $2) AS order_courier
+     FROM (SELECT 1) one LEFT JOIN courier_actions a ON a.id = $1`,
     [actionId, orderId],
   );
   if (r?.action_courier != null) {
     if (r.action_courier !== courierId || r.action_order !== orderId) throw conflict("ACTION_ID_TAKEN", "Цей id дії вже використано для іншої дії");
-    return true;
+    // A re-send changes nothing in the stored action, so only rewrite a file the action already
+    // references (e.g. the first upload was cut off); a conflicted / photo-less action gets no file.
+    return r.action_photo !== null;
   }
   return r?.order_courier === courierId;
 }
@@ -247,7 +259,7 @@ export async function applyCourierAction(courierId: number, a: CourierActionInpu
   // The device clock may be off: shift the action time exactly like the track points of that device
   // (same `sentAt` rule), so "delivered at" and the track line up; never accept a time in the future.
   const now = Date.now();
-  const skewMs = deviceClockSkewMs(a.sentAt, now);
+  const skewMs = typeof a.clockOffsetMs === "number" ? usableSkew(a.clockOffsetMs) : deviceClockSkewMs(a.sentAt, now);
   if (skewMs !== 0) log.info("courier.clock_skew", { courierId, skewMs, actionId: a.id });
   const corrected = a.clientAt.getTime() + skewMs;
   const clientAt = new Date(Math.min(corrected, now));

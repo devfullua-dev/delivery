@@ -58,6 +58,20 @@ describe("courier outbox with an expired session", () => {
     expect(Date.parse(bodies[0]!.sentAt)).toBeGreaterThan(0);
   });
 
+  it("actions carry the clock offset measured on a tiny request, not on the photo upload", async () => {
+    store.items.push({ seq: ++store.seq, type: "action", courierId: COURIER, id: randomUUID(), orderId: "1", kind: "pickup", clientAt: new Date().toISOString(), attempts: 0 });
+    const metas: { clockOffsetMs: number | null }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/courier/clock") return jsonRes(200, { now: Date.now() + 5 * 60_000 }); // phone is 5 min behind
+      metas.push(JSON.parse(String((init?.body as FormData).get("meta"))) as (typeof metas)[number]);
+      return jsonRes(200, { result: "applied" });
+    }));
+    await flushOutbox(COURIER);
+    expect(metas).toHaveLength(1);
+    expect(Math.abs(metas[0]!.clockOffsetMs! - 5 * 60_000)).toBeLessThan(1000);
+    expect(store.items).toHaveLength(0);
+  });
+
   it("keeps points on 5xx and never sends another courier's queued points", async () => {
     store.items.push({ ...point(1, 999), seq: ++store.seq }, { ...point(1), seq: ++store.seq });
     vi.stubGlobal("fetch", vi.fn(async () => jsonRes(503, {})));
