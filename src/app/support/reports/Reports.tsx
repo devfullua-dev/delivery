@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { DailySummary } from "@/lib/domain/reports";
 import { cancelReasonLabel } from "@/lib/domain/status";
+import { SUMMARY_POLL_MS } from "@/lib/summary-freshness";
 import { api } from "@/lib/client";
 import { formatUAH } from "@/lib/money";
 import { fmtTime } from "@/lib/ui";
@@ -27,7 +28,7 @@ export function Reports() {
   }, [date]);
   useEffect(() => {
     void load();
-    const t = setInterval(() => void load(), 60_000);
+    const t = setInterval(() => void load(), SUMMARY_POLL_MS);
     return () => clearInterval(t);
   }, [load]);
 
@@ -83,7 +84,7 @@ export function Reports() {
                 </tbody>
               </table>
             </div>
-            <div className="tiny muted">Дані актуальні на {fmtTime(summary.generatedAt)} (перерахунок не рідше ніж раз на хвилину).</div>
+            <div className="tiny muted">Дані актуальні на {fmtTime(summary.generatedAt)} (відставання від реальних даних — не більше 1 хвилини: кеш ≤ 20 с + автооновлення кожні 30 с).</div>
           </>
         ) : null}
       </div>

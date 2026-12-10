@@ -2,7 +2,7 @@ import type { PoolClient } from "pg";
 import { config } from "../config";
 import { reportPool, db } from "../db";
 import { log } from "../log";
-import { cached } from "../redis";
+import { tryRedis } from "../redis";
 
 const BATCH = 2000;
 const COLUMNS = ["id", "created_at", "status", "restaurant", "customer_id", "courier_id", "subtotal_uah", "discount_uah", "total_uah", "refunded_uah", "promo_code", "cancel_reason", "delivered_at", "delivery_minutes"];
@@ -94,36 +94,65 @@ export interface DailySummary {
   cancellationsByReason: { reason: string; count: number }[];
 }
 
-/** Daily summary, recomputed at most once a minute (Redis cache 60 s; per-instance memory fallback). */
-const memo = new Map<string, { at: number; value: DailySummary }>();
+/**
+ * Daily summary. Freshness is judged by the value's own `generatedAt` (not by when a cache layer
+ * stored it), so the shared Redis copy and the per-instance memory copy can never stack up:
+ * whatever layer answers, the data is at most `summaryMaxAgeSec` old. One query per instance at a time.
+ */
+const memo = new Map<string, DailySummary>();
+const inflight = new Map<string, Promise<DailySummary>>();
+const isFresh = (v: DailySummary | null | undefined): v is DailySummary =>
+  !!v && Date.now() - Date.parse(v.generatedAt) < config.summaryMaxAgeSec() * 1000;
+
 export async function dailySummary(date: string): Promise<DailySummary> {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("bad date");
-  const m = memo.get(date);
-  if (m && Date.now() - m.at < 60_000) return m.value;
-  const value = await cached(`cache:summary:${date}`, 60, async () => {
-    const rows = await db.read<{ orders: number; delivered: number; cancelled: number; active: number; revenue: number; avg_min: number | null; reasons: { reason: string; count: number }[] | null }>(
-      "reports.daily",
-      `WITH d AS (
-         SELECT * FROM orders
-         WHERE created_at >= ($1::date)::timestamp AT TIME ZONE $2 AND created_at < ($1::date + 1)::timestamp AT TIME ZONE $2
-           AND status NOT IN ('pending_payment', 'payment_failed')
-       )
-       SELECT count(*)::int AS orders,
-              count(*) FILTER (WHERE status = 'delivered')::int AS delivered,
-              count(*) FILTER (WHERE status = 'cancelled')::int AS cancelled,
-              count(*) FILTER (WHERE status NOT IN ('delivered', 'cancelled'))::int AS active,
-              COALESCE(sum(paid_amount - refunded_amount), 0)::int AS revenue,
-              round(avg(extract(epoch FROM delivered_at - created_at) / 60.0) FILTER (WHERE status = 'delivered'), 1)::float AS avg_min,
-              (SELECT json_agg(x) FROM (SELECT split_part(cancel_reason, ':', 1) AS reason, count(*)::int AS count FROM d WHERE status = 'cancelled' GROUP BY 1 ORDER BY 2 DESC) x) AS reasons
-       FROM d`,
-      [date, config.timezone()],
-    );
-    const r = rows[0]!;
-    return {
-      date, generatedAt: new Date().toISOString(), orders: r.orders, delivered: r.delivered, cancelled: r.cancelled, active: r.active,
-      revenue: r.revenue, avgDeliveryMinutes: r.avg_min, cancellationsByReason: r.reasons ?? [],
-    };
-  });
-  memo.set(date, { at: Date.now(), value });
+  const local = memo.get(date);
+  if (isFresh(local)) return local;
+  const shared = await tryRedis("summary.get", (r) => r.get(`cache:summary:${date}`), null);
+  if (shared) {
+    try {
+      const v = JSON.parse(shared) as DailySummary;
+      if (isFresh(v)) {
+        memo.set(date, v);
+        return v;
+      }
+    } catch {
+      /* recompute */
+    }
+  }
+  let p = inflight.get(date);
+  if (!p) {
+    p = computeSummary(date).finally(() => inflight.delete(date));
+    inflight.set(date, p);
+  }
+  const value = await p;
+  memo.set(date, value);
+  await tryRedis("summary.set", (r) => r.set(`cache:summary:${date}`, JSON.stringify(value), "EX", config.summaryMaxAgeSec()), null);
   return value;
+}
+
+async function computeSummary(date: string): Promise<DailySummary> {
+  const generatedAt = new Date().toISOString(); // snapshot time = before the query reads the data
+  const rows = await db.read<{ orders: number; delivered: number; cancelled: number; active: number; revenue: number; avg_min: number | null; reasons: { reason: string; count: number }[] | null }>(
+    "reports.daily",
+    `WITH d AS (
+       SELECT * FROM orders
+       WHERE created_at >= ($1::date)::timestamp AT TIME ZONE $2 AND created_at < ($1::date + 1)::timestamp AT TIME ZONE $2
+         AND status NOT IN ('pending_payment', 'payment_failed')
+     )
+     SELECT count(*)::int AS orders,
+            count(*) FILTER (WHERE status = 'delivered')::int AS delivered,
+            count(*) FILTER (WHERE status = 'cancelled')::int AS cancelled,
+            count(*) FILTER (WHERE status NOT IN ('delivered', 'cancelled'))::int AS active,
+            COALESCE(sum(paid_amount - refunded_amount), 0)::int AS revenue,
+            round(avg(extract(epoch FROM delivered_at - created_at) / 60.0) FILTER (WHERE status = 'delivered'), 1)::float AS avg_min,
+            (SELECT json_agg(x) FROM (SELECT split_part(cancel_reason, ':', 1) AS reason, count(*)::int AS count FROM d WHERE status = 'cancelled' GROUP BY 1 ORDER BY 2 DESC) x) AS reasons
+     FROM d`,
+    [date, config.timezone()],
+  );
+  const r = rows[0]!;
+  return {
+    date, generatedAt, orders: r.orders, delivered: r.delivered, cancelled: r.cancelled, active: r.active,
+    revenue: r.revenue, avgDeliveryMinutes: r.avg_min, cancellationsByReason: r.reasons ?? [],
+  };
 }

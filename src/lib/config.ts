@@ -1,3 +1,5 @@
+import { SUMMARY_MAX_AGE_SEC_DEFAULT } from "./summary-freshness";
+
 /**
  * Centralised runtime configuration. Values are read lazily (functions) so tests and
  * scripts can override process.env before the first call.
@@ -26,4 +28,6 @@ export const config = {
   dbPoolSize: () => num("DB_POOL_SIZE", 25),
   logStorage: () => (process.env.LOG_STORAGE ?? "true") !== "false",
   timezone: () => process.env.APP_TIMEZONE ?? "Europe/Kyiv",
+  /** Max age of the cached daily summary, measured from its generatedAt (see summary-freshness.ts). */
+  summaryMaxAgeSec: () => Math.min(25, Math.max(1, num("SUMMARY_MAX_AGE_SEC", SUMMARY_MAX_AGE_SEC_DEFAULT))),
 };
