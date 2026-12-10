@@ -23,6 +23,8 @@ export interface CartView {
   subtotal: number;
   hasStopped: boolean;
   hasPriceChanges: boolean;
+  /** Set while this cart is being paid (possibly from another device/tab). */
+  payingOrderId: string | null;
 }
 
 interface CartRow {
@@ -30,25 +32,33 @@ interface CartRow {
   restaurant_id: number | null;
   items: CartItem[];
   version: number;
+  paying_order_id: string | null;
 }
 
 async function loadRow(q: Q, customerId: number): Promise<CartRow> {
-  const rows = await q.read<CartRow>("carts.get", "SELECT customer_id, restaurant_id, items, version FROM carts WHERE customer_id = $1", [customerId]);
-  return rows[0] ?? { customer_id: customerId, restaurant_id: null, items: [], version: 0 };
+  const rows = await q.read<CartRow>(
+    "carts.get",
+    `SELECT c.customer_id, c.restaurant_id, c.items, c.version,
+            (SELECT o.id::text FROM orders o WHERE o.id = c.checkout_order_id AND o.status = 'pending_payment') AS paying_order_id
+     FROM carts c WHERE c.customer_id = $1`,
+    [customerId],
+  );
+  return rows[0] ?? { customer_id: customerId, restaurant_id: null, items: [], version: 0, paying_order_id: null };
 }
 
 /** Cart joined with the CURRENT menu: stop-list and price changes are computed on every read. */
 export async function getCart(customerId: number, q: Q = db): Promise<CartView> {
-  const rows = await q.read<{ version: number; items: CartItem[]; r_id: number | null; r_slug: string | null; r_name: string | null; dishes: { id: number; name: string; price: number; is_stopped: boolean }[] | null }>(
+  const rows = await q.read<{ version: number; items: CartItem[]; paying: string | null; r_id: number | null; r_slug: string | null; r_name: string | null; dishes: { id: number; name: string; price: number; is_stopped: boolean }[] | null }>(
     "carts.view",
     `SELECT c.version, c.items, r.id AS r_id, r.slug AS r_slug, r.name AS r_name,
+            (SELECT o.id::text FROM orders o WHERE o.id = c.checkout_order_id AND o.status = 'pending_payment') AS paying,
             (SELECT json_agg(json_build_object('id', d.id, 'name', d.name, 'price', d.price, 'is_stopped', d.is_stopped))
                FROM dishes d WHERE d.id IN (SELECT (x->>'dishId')::int FROM jsonb_array_elements(c.items) x)) AS dishes
      FROM carts c LEFT JOIN restaurants r ON r.id = c.restaurant_id WHERE c.customer_id = $1`,
     [customerId],
   );
   const row = rows[0];
-  if (!row || row.items.length === 0) return { version: row?.version ?? 0, restaurant: null, lines: [], subtotal: 0, hasStopped: false, hasPriceChanges: false };
+  if (!row || row.items.length === 0) return { version: row?.version ?? 0, restaurant: null, lines: [], subtotal: 0, hasStopped: false, hasPriceChanges: false, payingOrderId: null };
   const byId = new Map((row.dishes ?? []).map((d) => [d.id, d]));
   const lines: CartLine[] = row.items
     .map((it) => {
@@ -64,6 +74,7 @@ export async function getCart(customerId: number, q: Q = db): Promise<CartView> 
     subtotal: lines.filter((l) => !l.stopped).reduce((s, l) => s + l.price * l.qty, 0),
     hasStopped: lines.some((l) => l.stopped),
     hasPriceChanges: lines.some((l) => l.priceChanged),
+    payingOrderId: row.paying,
   };
 }
 
@@ -71,12 +82,15 @@ export async function getCart(customerId: number, q: Q = db): Promise<CartView> 
 async function mutate(customerId: number, fn: (row: CartRow) => Promise<{ restaurant_id: number | null; items: CartItem[] }>): Promise<CartView> {
   for (let attempt = 0; attempt < 5; attempt++) {
     const row = await loadRow(db, customerId);
+    if (row.paying_order_id) {
+      throw conflict("CHECKOUT_IN_PROGRESS", `Цей кошик зараз оплачується (замовлення №${row.paying_order_id}) — дочекайтеся результату оплати`, { orderId: row.paying_order_id });
+    }
     const next = await fn(row);
     const updated = await db.write<{ version: number }>(
       "carts.upsert",
       `INSERT INTO carts (customer_id, restaurant_id, items, version, updated_at) VALUES ($1, $2, $3::jsonb, 1, now())
        ON CONFLICT (customer_id) DO UPDATE SET restaurant_id = EXCLUDED.restaurant_id, items = EXCLUDED.items,
-         version = carts.version + 1, updated_at = now()
+         version = carts.version + 1, updated_at = now(), checkout_order_id = NULL
        WHERE carts.version = $4
        RETURNING version`,
       [customerId, next.items.length ? next.restaurant_id : null, JSON.stringify(next.items), row.version],
@@ -129,6 +143,7 @@ export async function removeStoppedFromCart(customerId: number): Promise<CartVie
   return mutate(customerId, async (row) => ({ restaurant_id: row.restaurant_id, items: row.items.filter((i) => !stopped.has(i.dishId)) }));
 }
 
+/** After a successful payment. `checkout_order_id` is kept, so a late "Pay" from another device lands on that order. */
 export async function clearCart(customerId: number): Promise<void> {
   await db.write("carts.clear", "UPDATE carts SET items = '[]'::jsonb, restaurant_id = NULL, version = version + 1, updated_at = now() WHERE customer_id = $1", [customerId]);
   await publish(`cart:${customerId}`, { type: "cart" });

@@ -32,6 +32,11 @@ const KEY_RE = /^[A-Za-z0-9_-]{8,80}$/;
  * to "accepted" (visible to the restaurant) or "payment_failed" (promo released, never sent to the
  * restaurant). A double click, a refresh or a retry after a dropped connection reuses the same key,
  * finds the same order and joins the same idempotent charge — never a second order or charge.
+ *
+ * Two devices / tabs have DIFFERENT keys but ONE cart. The transaction locks the cart row
+ * (`FOR UPDATE`) and claims it (`carts.checkout_order_id`), so the second checkout waits for the
+ * first, then joins the same order (and its single charge). The partial unique index
+ * `orders_one_pending_payment_per_customer` backs this up at the storage level.
  */
 export async function checkout(input: CheckoutInput): Promise<CheckoutResult> {
   if (!KEY_RE.test(input.idempotencyKey)) throw badRequest("Некоректний ключ ідемпотентності");
@@ -39,7 +44,12 @@ export async function checkout(input: CheckoutInput): Promise<CheckoutResult> {
   if (existing) return resume(existing, true);
 
   const cart = await getCart(input.customerId);
-  if (!cart.restaurant || cart.lines.length === 0) throw conflict("CART_EMPTY", "Кошик порожній");
+  if (!cart.restaurant || cart.lines.length === 0) {
+    // The other device may have already paid for this cart (cart cleared, claim kept): show that order.
+    const claimed = await claimedOrder(input.customerId);
+    if (claimed) return resume(claimed, true);
+    throw conflict("CART_EMPTY", "Кошик порожній");
+  }
   if (cart.hasStopped) {
     throw conflict("DISH_STOPPED", "Деякі страви поставлено на стоп — приберіть їх з кошика", {
       dishes: cart.lines.filter((l) => l.stopped).map((l) => l.name),
@@ -81,8 +91,27 @@ export async function checkout(input: CheckoutInput): Promise<CheckoutResult> {
   const total = Math.max(0, subtotal - discount) + DELIVERY_FEE;
 
   let order: OrderRow | null;
+  let joined: OrderRow | null = null;
   try {
     order = await db.tx("checkout.create", async (q) => {
+      // Serialise every checkout of this customer's cart: a second device waits here for the first one.
+      // The claimed order is read by a SEPARATE statement: after waiting for the row lock, READ COMMITTED
+      // re-checks only the locked row, so a joined row inserted by the first device would be invisible.
+      const locked = await q.write<{ version: number; claimed_id: string | null }>(
+        "carts.lockForCheckout",
+        "SELECT version, checkout_order_id::text AS claimed_id FROM carts WHERE customer_id = $1 FOR UPDATE",
+        [input.customerId],
+      );
+      const lock = locked[0];
+      if (!lock) throw conflict("CART_EMPTY", "Кошик порожній");
+      if (lock.claimed_id) {
+        const claimed = await getOrder(q, lock.claimed_id);
+        if (claimed && claimed.status !== "payment_failed") {
+          joined = claimed; // this cart is already being paid / was paid
+          return null;
+        }
+      }
+      if (lock.version !== cart.version) throw conflict("CART_CHANGED", "Кошик щойно змінився на іншому пристрої — перевірте його й натисніть «Оплатити» ще раз");
       const rows = await q.write<OrderRow>(
         "orders.create",
         `WITH o AS (
@@ -110,6 +139,8 @@ export async function checkout(input: CheckoutInput): Promise<CheckoutResult> {
       );
       const created = rows[0];
       if (!created) return null; // concurrent request with the same key won the insert
+      // Claim the cart; bumping the version makes any concurrent cart edit retry and see the claim.
+      await q.write("carts.claim", "UPDATE carts SET checkout_order_id = $2, version = version + 1 WHERE customer_id = $1", [input.customerId, created.id]);
       if (promoCode) await redeemPromo(q, { code: promoCode, orderId: created.id, customerId: input.customerId, discount });
       return created;
     });
@@ -119,12 +150,30 @@ export async function checkout(input: CheckoutInput): Promise<CheckoutResult> {
     else throw e;
   }
   if (!order) {
-    const again = await findByKey(input.customerId, input.idempotencyKey);
+    const again = joined ?? (await findByKey(input.customerId, input.idempotencyKey)) ?? (await pendingOrder(input.customerId));
     if (!again) throw conflict("RETRY", "Спробуйте ще раз");
+    if (joined) log.info("checkout.joined_cart_order", { orderId: again.id, customerId: input.customerId });
     return resume(again, true);
   }
+  await publish(`cart:${input.customerId}`, { type: "cart" }); // other devices show "payment in progress"
   log.info("checkout.order_created", { orderId: order.id, total, discount, promo: promoCode ?? undefined });
   return resume(order, false);
+}
+
+/** Order created from the customer's current cart, if it is still relevant (not failed, recent). */
+async function claimedOrder(customerId: number): Promise<OrderRow | null> {
+  const rows = await db.read<OrderRow>(
+    "carts.claimedOrder",
+    `SELECT o.* FROM carts c JOIN orders o ON o.id = c.checkout_order_id
+     WHERE c.customer_id = $1 AND o.status <> 'payment_failed' AND o.created_at > now() - interval '10 minutes'`,
+    [customerId],
+  );
+  return rows[0] ?? null;
+}
+
+async function pendingOrder(customerId: number): Promise<OrderRow | null> {
+  const rows = await db.read<OrderRow>("orders.pendingByCustomer", "SELECT * FROM orders WHERE customer_id = $1 AND status = 'pending_payment'", [customerId]);
+  return rows[0] ?? null;
 }
 
 async function findByKey(customerId: number, key: string): Promise<OrderRow | null> {

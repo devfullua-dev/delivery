@@ -29,8 +29,10 @@ describe("promo codes under concurrency", () => {
       checkout({ customerId: c.id, addressId: c.addressId, idempotencyKey: randomUUID(), promoCode: "FIRST20" }),
       checkout({ customerId: c.id, addressId: c.addressId, idempotencyKey: randomUUID(), promoCode: "FIRST20" }),
     ]);
-    const fulfilled = [a, b].filter((r) => r.status === "fulfilled");
-    expect(fulfilled).toHaveLength(1);
+    // One cart => one order (the second tab joins it), and the code is redeemed exactly once.
+    const ids = [a, b].map((r) => (r.status === "fulfilled" ? r.value.orderId : null));
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).toBe(ids[0]);
     const [n] = await db.read<{ n: number }>("t", "SELECT count(*)::int AS n FROM promo_redemptions WHERE customer_id = $1 AND released_at IS NULL", [c.id]);
     expect(n!.n).toBe(1);
   });

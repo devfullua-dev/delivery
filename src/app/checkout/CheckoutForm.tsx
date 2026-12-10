@@ -106,7 +106,7 @@ export function CheckoutForm({ initialCart, addresses, preferredAddressId, custo
     } catch (e) {
       if (e instanceof ApiRequestError) {
         resetKey();
-        if (e.error.code === "PRICE_CHANGED" || e.error.code === "DISH_STOPPED") void reload();
+        if (["PRICE_CHANGED", "DISH_STOPPED", "CART_CHANGED"].includes(e.error.code)) void reload();
         setError(e.error.message + (e.error.code === "PROMO_UNAVAILABLE" ? " — можна оформити без промокоду." : ""));
       } else setError(e instanceof Error ? e.message : "Помилка");
     } finally {
@@ -124,6 +124,12 @@ export function CheckoutForm({ initialCart, addresses, preferredAddressId, custo
   return (
     <div className="split">
       <div className="card stack">
+        {cart.payingOrderId ? (
+          <div className="alert alert-warn small" data-testid="checkout-paying-elsewhere">
+            Цей кошик уже оплачується (замовлення <Link href={`/orders/${cart.payingOrderId}`}>№{cart.payingOrderId}</Link>) — можливо, з іншого
+            пристрою чи вкладки. Натискання «Оплатити» тут приведе до того самого замовлення, другого списання не буде.
+          </div>
+        ) : null}
         <label>
           Адреса доставки
           <select value={addressId || ""} onChange={(e) => setAddressId(Number(e.target.value))} data-testid="checkout-address">
