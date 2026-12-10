@@ -57,6 +57,7 @@ test.beforeAll(async ({ browser }) => {
 
 test("#1 one cart, Pay on two devices at once -> one order, one charge", async ({ browser }) => {
   const p = await pickCustomer();
+  const startedAt = new Date(Date.now() - 1000);
   const [phone, laptop] = await newCustomerContexts(browser, p.customer, 2);
   await fillCart(phone!, p.dish);
   const pay = (ctx: BrowserContext) =>
@@ -68,9 +69,9 @@ test("#1 one cart, Pay on two devices at once -> one order, one charge", async (
   const orderId = [...ids][0]!;
   const counts = await withDb((db) =>
     db.query<{ orders: number; charges: number }>(
-      `SELECT (SELECT count(*)::int FROM orders WHERE customer_id = $1 AND created_at > now() - interval '2 minutes') AS orders,
+      `SELECT (SELECT count(*)::int FROM orders WHERE customer_id = $1 AND created_at >= $3) AS orders,
               (SELECT count(*)::int FROM pay_charges WHERE key = 'order:' || $2) AS charges`,
-      [p.customer, orderId],
+      [p.customer, orderId, startedAt],
     ),
   );
   expect(counts.rows[0]).toEqual({ orders: 1, charges: 1 });
@@ -200,4 +201,31 @@ test("#15 courier app uses the phone GPS by default; demo GPS only when switched
   await expect(p2.getByTestId("demo-gps")).toBeChecked();
   await p2.getByTestId("demo-gps").uncheck();
   await ctx.request.post("/api/courier/shift", { data: { onShift: false } });
+});
+
+test("#16 a search link with a personal address keeps its filter for a friend", async ({ browser }) => {
+  const owner = await browser.newContext();
+  await login(owner, 101);
+  const page = await owner.newPage();
+  await page.goto("/?q=%D0%B0"); // "а": any text filter, plus the default personal address
+  await page.waitForURL(/at=addr-\d+.*ll=/);
+  const link = page.url();
+  expect(link).not.toMatch(/%D0%B2%D1%83%D0%BB|street/i); // no street name in the URL
+  const ownerCount = await page.getByTestId("results-count").textContent();
+
+  for (const friend of [await browser.newContext(), await browser.newContext()]) {
+    if (friend === undefined) continue;
+    const f = await friend.newPage();
+    await f.goto(link);
+    await expect(f.getByTestId("results-count")).toHaveText(ownerCount!);
+    await expect(f.getByText("адресу з посилання").first()).toBeVisible();
+    await friend.close();
+  }
+  // a logged-in friend with their own addresses gets the shared point too, not their own address
+  const other = await browser.newContext();
+  await login(other, 102);
+  const o = await other.newPage();
+  await o.goto(link);
+  await expect(o.getByTestId("results-count")).toHaveText(ownerCount!);
+  await expect(o.getByTestId("address-select")).toHaveValue(new URL(link).searchParams.get("at")!);
 });

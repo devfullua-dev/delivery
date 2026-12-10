@@ -1,12 +1,14 @@
 import type { Metadata } from "next";
 import Form from "next/form";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { CityMap } from "@/components/CityMap";
 import { AutoSubmit } from "@/components/AutoSubmit";
 import { listAddresses } from "@/lib/domain/addresses";
 import { formatHours, listCuisines, searchRestaurants } from "@/lib/domain/catalog";
 import { LANDMARKS } from "@/lib/geo";
 import { getViewer } from "@/lib/session";
+import { canonicalSearch, formatLl, parseLl } from "@/lib/share-location";
 import { cuisineColor } from "@/lib/ui";
 
 export const metadata: Metadata = {
@@ -27,13 +29,30 @@ export default async function HomePage({ searchParams }: { searchParams: SP }) {
   const addresses = viewer?.role === "customer" ? await listAddresses(viewer.id) : [];
   if (!at && addresses[0]) at = `addr-${addresses[0].id}`;
   let point: { lat: number; lng: number; label: string } | null = null;
+  let ll: string | null = null; // the point travels with the link, so a friend gets the same filter
+  let sharedAddress = false;
   if (at.startsWith("addr-")) {
     const a = addresses.find((x) => `addr-${x.id}` === at);
-    if (a) point = { lat: a.lat, lng: a.lng, label: a.street };
+    if (a) {
+      point = { lat: a.lat, lng: a.lng, label: a.street };
+      ll = formatLl(a);
+    } else {
+      const p = parseLl(one(sp.ll));
+      if (p) {
+        point = { ...p, label: "адресу з посилання" };
+        ll = formatLl(p);
+        sharedAddress = true;
+      }
+    }
   } else if (at.startsWith("lm-")) {
     const l = LANDMARKS.find((x) => `lm-${x.key}` === at);
     if (l) point = { lat: l.lat, lng: l.lng, label: l.label };
   }
+
+  const query = new URLSearchParams();
+  for (const [k, v] of Object.entries(sp)) if (typeof v === "string") query.set(k, v);
+  const canonical = canonicalSearch(query, at, ll);
+  if (canonical !== null) redirect(canonical ? `/?${canonical}` : "/");
 
   const [restaurants, cuisines] = await Promise.all([searchRestaurants({ point, q, cuisine }), listCuisines()]);
 
@@ -53,10 +72,23 @@ export default async function HomePage({ searchParams }: { searchParams: SP }) {
       </div>
 
       <Form action="/" className="card filters" id="filters">
-        <label>
-          Адреса доставки
-          <select name="at" defaultValue={at} data-testid="address-select">
+        {/* The "add address" link sits in the caption row, so all filter controls stay on one line. */}
+        <div className="field">
+          <div className="field-caption">
+            <label htmlFor="filter-at">Адреса доставки</label>
+            {viewer?.role === "customer" ? (
+              <Link href="/addresses" className="small" data-testid="add-address">
+                + Додати іншу адресу
+              </Link>
+            ) : null}
+          </div>
+          <select id="filter-at" name="at" defaultValue={at} data-testid="address-select">
             <option value="">— не обрано —</option>
+            {sharedAddress ? (
+              <option value={at} data-testid="shared-address">
+                📍 Адреса з посилання
+              </option>
+            ) : null}
             {addresses.length > 0 ? (
               <optgroup label="Мої адреси">
                 {addresses.map((a) => (
@@ -74,12 +106,7 @@ export default async function HomePage({ searchParams }: { searchParams: SP }) {
               ))}
             </optgroup>
           </select>
-          {viewer?.role === "customer" ? (
-            <Link href="/addresses" className="small" data-testid="add-address">
-              + Додати іншу адресу
-            </Link>
-          ) : null}
-        </label>
+        </div>
         <label>
           Ресторан або страва
           <input name="q" defaultValue={q} placeholder="напр. борщ, піца, Сакура" data-testid="search-input" />
@@ -98,6 +125,7 @@ export default async function HomePage({ searchParams }: { searchParams: SP }) {
         <button className="btn btn-primary" type="submit">
           Знайти
         </button>
+        {ll ? <input type="hidden" name="ll" value={ll} /> : null}
         <AutoSubmit formId="filters" />
       </Form>
 
