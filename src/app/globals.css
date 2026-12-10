@@ -65,6 +65,12 @@ h3 { font-size: 1.02rem; }
 .nav { display: flex; gap: 4px; flex-wrap: wrap; }
 .nav a { text-decoration: none; padding: 6px 10px; border-radius: 8px; color: var(--muted); font-weight: 500; }
 .nav a:hover { background: var(--surface-2); color: var(--text); }
+.nav a { white-space: nowrap; }
+/* Phones: the nav gets its own scrollable row instead of wrapping out of the fixed-height bar. */
+@media (max-width: 640px) {
+  .header-inner { height: auto; min-height: 58px; flex-wrap: wrap; row-gap: 0; padding-top: 8px; }
+  .nav { order: 3; width: 100%; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 6px; }
+}
 .spacer { flex: 1; }
 .who { color: var(--muted); font-size: 0.88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
 main { padding: 24px 0 64px; }
@@ -105,6 +111,9 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 0.86rem; col
 .r-card { text-decoration: none; display: flex; flex-direction: column; gap: 6px; transition: transform 0.12s ease; }
 .r-card:hover { transform: translateY(-2px); }
 .r-cover { height: 92px; border-radius: 10px; display: flex; align-items: flex-end; padding: 10px; font-weight: 800; font-size: 1.1rem; color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,0.3); }
+.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field-caption { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 0.86rem; color: var(--muted); }
+.field-caption label { display: inline; }
 .filters { display: grid; grid-template-columns: 2fr 2fr 1.2fr auto; gap: 10px; align-items: end; }
 @media (max-width: 760px) { .filters { grid-template-columns: 1fr; } }
 .layout-menu { display: grid; grid-template-columns: 1fr 340px; gap: 20px; align-items: start; }
