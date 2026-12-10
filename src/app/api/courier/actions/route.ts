@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { applyCourierAction, type ActionKind } from "@/lib/domain/courier";
+import { assertSameCourier } from "@/lib/domain/courier";
 import { badRequest } from "@/lib/errors";
 import { json, route } from "@/lib/http";
 import { uploadPath } from "@/lib/uploads";
@@ -17,7 +18,7 @@ export const POST = route(["courier"], async ({ req, viewer }) => {
   if (!form) throw badRequest("Очікується multipart/form-data");
   const metaRaw = form.get("meta");
   if (typeof metaRaw !== "string") throw badRequest("Немає meta");
-  let meta: { id?: string; orderId?: string; kind?: string; clientAt?: string };
+  let meta: { id?: string; orderId?: string; kind?: string; clientAt?: string; courierId?: unknown };
   try {
     meta = JSON.parse(metaRaw) as typeof meta;
   } catch {
@@ -25,6 +26,7 @@ export const POST = route(["courier"], async ({ req, viewer }) => {
   }
   if (!meta.id || !meta.orderId || !/^\d+$/.test(meta.orderId) || (meta.kind !== "pickup" && meta.kind !== "deliver") || !meta.clientAt) throw badRequest("Некоректна дія");
   if (!/^[0-9a-f-]{36}$/i.test(meta.id)) throw badRequest("Некоректний id дії");
+  assertSameCourier(meta.courierId, viewer!.id);
   let photoName: string | null = null;
   const photo = form.get("photo");
   if (photo instanceof File && photo.size > 0) {

@@ -11,7 +11,7 @@ import { fmtTime } from "@/lib/ui";
 import { CityMap, type MapMarker } from "../CityMap";
 import { useLive } from "../useLive";
 import { kv, outbox, type OutboxItem } from "./idb";
-import { compressPhoto, flushOutbox, type Notice } from "./sync";
+import { compressPhoto, flushOutbox, restoreSession, type Notice } from "./sync";
 
 const GPS_EVERY_MS = 5000;
 const DEMO_STEP_M = 120;
@@ -27,6 +27,7 @@ export function CourierApp({ courierId, name }: { courierId: number; name: strin
   const [demoGps, setDemoGps] = useState(true);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [authLost, setAuthLost] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const pos = useRef<{ lat: number; lng: number } | null>(null);
   const realPos = useRef<{ lat: number; lng: number } | null>(null);
@@ -46,11 +47,15 @@ export function CourierApp({ courierId, name }: { courierId: number; name: strin
 
   const loadState = useCallback(async () => {
     try {
-      const res = await fetch("/api/courier/state", { cache: "no-store" });
-      if (res.status === 401) {
-        router.push("/login");
+      let res = await fetch("/api/courier/state", { cache: "no-store" });
+      // Expired session: restore it for this courier instead of dropping to /login (which would stop
+      // the outbox). If that fails the queue stays in IndexedDB and a banner asks to log in again.
+      if (res.status === 401 && (await restoreSession(courierId))) res = await fetch("/api/courier/state", { cache: "no-store" });
+      if (res.status === 401 || res.status === 403) {
+        setAuthLost(true);
         return;
       }
+      setAuthLost(false);
       if (!res.ok) throw new Error(String(res.status));
       const s = (await res.json()) as CourierState;
       setState(s);
@@ -63,14 +68,15 @@ export function CourierApp({ courierId, name }: { courierId: number; name: strin
     } catch {
       setOnline(false);
     }
-  }, [courierId, router]);
+  }, [courierId]);
 
   const sync = useCallback(async () => {
-    const r = await flushOutbox();
+    const r = await flushOutbox(courierId);
     setOnline(r.online);
+    setAuthLost(r.authLost);
     await refreshQueue();
     if (r.sent > 0) await loadState();
-  }, [loadState, refreshQueue]);
+  }, [courierId, loadState, refreshQueue]);
 
   // Boot: cached state first (works offline), then network; register the Service Worker.
   useEffect(() => {
@@ -134,11 +140,11 @@ export function CourierApp({ courierId, name }: { courierId: number; name: strin
       }
       if (!p) return;
       setMe(p);
-      await outbox.add({ type: "track", lat: +p.lat.toFixed(6), lng: +p.lng.toFixed(6), at: new Date().toISOString() });
+      await outbox.add({ type: "track", courierId, lat: +p.lat.toFixed(6), lng: +p.lng.toFixed(6), at: new Date().toISOString() });
       await sync();
     }, GPS_EVERY_MS);
     return () => clearInterval(t);
-  }, [demoGps, sync]);
+  }, [courierId, demoGps, sync]);
 
   const post = async (url: string, body: unknown) => {
     setBusy(true);
@@ -161,7 +167,7 @@ export function CourierApp({ courierId, name }: { courierId: number; name: strin
     if (!s?.activeOrder) return;
     setBusy(true);
     const blob = photo ? await compressPhoto(photo) : null;
-    await outbox.add({ type: "action", id: uuid(), orderId: s.activeOrder.id, kind, clientAt: new Date().toISOString(), photo: blob, attempts: 0 });
+    await outbox.add({ type: "action", courierId, id: uuid(), orderId: s.activeOrder.id, kind, clientAt: new Date().toISOString(), photo: blob, attempts: 0 });
     // Optimistic local state; after "delivered" the customer's phone/address are dropped from the cache.
     const next: CourierState =
       kind === "pickup"
@@ -216,6 +222,13 @@ export function CourierApp({ courierId, name }: { courierId: number; name: strin
       </div>
 
       {!online ? <div className="alert alert-warn small">Немає зв&apos;язку. Дії «забрав / доставив» і координати зберігаються на телефоні та відправляться автоматично.</div> : null}
+      {authLost ? (
+        <div className="alert alert-danger small" data-testid="auth-lost">
+          Сесія закінчилась або на телефоні увійшов інший користувач. {trackQueued} точок треку і {pending.length} дій збережено на пристрої —
+          вони відправляться, щойно ви знову увійдете як {name}.{" "}
+          <button className="btn btn-sm" onClick={() => router.push("/login?next=%2Fcourier&role=courier")}>Увійти знову</button>
+        </div>
+      ) : null}
       {msg ? <div className="alert alert-danger small">{msg}</div> : null}
       {notices.map((n) => (
         <div key={n.id} className={`alert ${n.kind === "conflict" ? "alert-danger" : "alert-warn"} small`} data-testid="conflict-notice">

@@ -1,6 +1,6 @@
 import { config } from "../config";
 import { db } from "../db";
-import { badRequest } from "../errors";
+import { badRequest, conflict } from "../errors";
 import { log } from "../log";
 import { publish, tryRedis } from "../redis";
 import { announce, transition } from "./orders";
@@ -89,7 +89,47 @@ export async function setShift(courierId: number, onShift: boolean): Promise<voi
 export interface TrackPoint {
   lat: number;
   lng: number;
-  at: string; // client timestamp (ISO)
+  at: string; // when the point was recorded (ISO), after clock-skew correction
+}
+
+/** As sent by the app: `recordedAt` (current) or `at` (older app versions). */
+export interface TrackPointInput {
+  lat: number;
+  lng: number;
+  at?: string;
+  recordedAt?: string;
+}
+
+/**
+ * Queued data carries the courier id it was recorded under. If the cookie now belongs to another
+ * courier (re-login on a shared phone), refuse instead of attributing the track/actions to the wrong person;
+ * the app keeps the items until the right courier is logged in.
+ */
+export function assertSameCourier(claimed: unknown, viewerId: number): void {
+  if (claimed === undefined || claimed === null) return;
+  if (claimed !== viewerId) throw conflict("COURIER_MISMATCH", "Дані записані іншим кур'єром — увійдіть під своїм акаунтом, вони збережені на пристрої");
+}
+
+/** Max device clock correction applied from `sentAt` (larger values are treated as bogus). */
+const MAX_SKEW_MS = 24 * 3600 * 1000;
+
+/**
+ * Normalises a batch: picks `recordedAt` (or legacy `at`), drops invalid points, and shifts all
+ * timestamps by (server now − sentAt) when the device clock is off by more than 2 s, so points
+ * recorded offline land at their real time in the operator's track.
+ */
+export function normaliseTrack(points: TrackPointInput[], sentAt: string | undefined, serverNow = Date.now()): { points: TrackPoint[]; skewMs: number } {
+  const sent = sentAt ? Date.parse(sentAt) : NaN;
+  let skewMs = Number.isNaN(sent) ? 0 : serverNow - sent;
+  if (Math.abs(skewMs) < 2000 || Math.abs(skewMs) > MAX_SKEW_MS) skewMs = 0;
+  const out: TrackPoint[] = [];
+  for (const p of points.slice(0, 2000)) {
+    const raw = p.recordedAt ?? p.at;
+    const t = typeof raw === "string" ? Date.parse(raw) : NaN;
+    if (!Number.isFinite(p.lat) || !Number.isFinite(p.lng) || Math.abs(p.lat) > 90 || Math.abs(p.lng) > 180 || Number.isNaN(t)) continue;
+    out.push({ lat: p.lat, lng: p.lng, at: new Date(t + skewMs).toISOString() });
+  }
+  return { points: out.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)), skewMs };
 }
 
 /**
@@ -97,12 +137,11 @@ export interface TrackPoint {
  * so a re-sent batch does not duplicate points. Latest position is pushed to Redis + pub/sub first
  * (≤1 s visibility on every instance), then persisted in PostgreSQL (source of truth for the track).
  */
-export async function recordLocations(courierId: number, points: TrackPoint[]): Promise<{ accepted: number }> {
-  const valid = points
-    .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180 && !Number.isNaN(Date.parse(p.at)))
-    .slice(0, 2000)
-    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+export async function recordLocations(courierId: number, input: TrackPointInput[], opts: { sentAt?: string } = {}): Promise<{ accepted: number }> {
+  const { points: valid, skewMs } = normaliseTrack(input, opts.sentAt);
+  if (skewMs !== 0) log.info("courier.clock_skew", { courierId, skewMs });
   if (valid.length === 0) return { accepted: 0 };
+  const points = input;
   if (valid.length !== points.length && points.length <= 2000) log.warn("courier.track_invalid_points", { courierId, dropped: points.length - valid.length });
   const last = valid[valid.length - 1]!;
   const isFresh = Date.now() - Date.parse(last.at) < 30_000;

@@ -6,8 +6,8 @@
  * - `kv`: cached server state, notices, settings — so the app works after a reload without network.
  */
 export type OutboxItem =
-  | { seq?: number; type: "action"; id: string; orderId: string; kind: "pickup" | "deliver"; clientAt: string; photo?: Blob | null; attempts: number; lastError?: string }
-  | { seq?: number; type: "track"; lat: number; lng: number; at: string };
+  | { seq?: number; type: "action"; courierId?: number; id: string; orderId: string; kind: "pickup" | "deliver"; clientAt: string; photo?: Blob | null; attempts: number; lastError?: string }
+  | { seq?: number; type: "track"; courierId?: number; lat: number; lng: number; at: string };
 
 const DB_NAME = "delivery-courier";
 let dbp: Promise<IDBDatabase> | null = null;
