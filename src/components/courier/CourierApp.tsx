@@ -24,7 +24,9 @@ export function CourierApp({ courierId, name }: { courierId: number; name: strin
   const [pending, setPending] = useState<Pending[]>([]);
   const [trackQueued, setTrackQueued] = useState(0);
   const [notices, setNotices] = useState<Notice[]>([]);
-  const [demoGps, setDemoGps] = useState(true);
+  // Real phone GPS by default; the demo simulation is only for testing and must be switched on by hand.
+  const [demoGps, setDemoGps] = useState(false);
+  const [gps, setGps] = useState<"waiting" | "ok" | "denied" | "unavailable">("waiting");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [authLost, setAuthLost] = useState(false);
@@ -72,7 +74,8 @@ export function CourierApp({ courierId, name }: { courierId: number; name: strin
 
   const sync = useCallback(async () => {
     const r = await flushOutbox(courierId);
-    setOnline(r.online);
+    // An empty queue sends nothing, so also trust the browser's own connectivity flag.
+    setOnline(r.online && navigator.onLine);
     setAuthLost(r.authLost);
     await refreshQueue();
     if (r.sent > 0) await loadState();
@@ -97,11 +100,14 @@ export function CourierApp({ courierId, name }: { courierId: number; name: strin
     })();
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => undefined);
     const on = () => void sync();
+    const off = () => setOnline(false);
     window.addEventListener("online", on);
+    window.addEventListener("offline", off);
     const t = setInterval(() => void sync(), 5000);
     const c = setInterval(() => setNow(Date.now()), 1000);
     return () => {
       window.removeEventListener("online", on);
+      window.removeEventListener("offline", off);
       clearInterval(t);
       clearInterval(c);
     };
@@ -109,10 +115,21 @@ export function CourierApp({ courierId, name }: { courierId: number; name: strin
 
   useLive([`courier:${courierId}`], () => void loadState(), { onPoll: () => void loadState(), pollMs: 3000, safetyMs: 10000 });
 
-  // Real GPS (if the courier opts in).
+  // Real GPS of the phone (default). Errors are shown; nothing is invented when there is no fix.
   useEffect(() => {
-    if (demoGps || !("geolocation" in navigator)) return;
-    const id = navigator.geolocation.watchPosition((p) => (realPos.current = { lat: p.coords.latitude, lng: p.coords.longitude }), () => undefined, { enableHighAccuracy: true });
+    if (demoGps) return;
+    if (!("geolocation" in navigator)) {
+      queueMicrotask(() => setGps("unavailable"));
+      return;
+    }
+    const id = navigator.geolocation.watchPosition(
+      (p) => {
+        realPos.current = { lat: p.coords.latitude, lng: p.coords.longitude };
+        setGps("ok");
+      },
+      (e) => setGps(e.code === e.PERMISSION_DENIED ? "denied" : "unavailable"),
+      { enableHighAccuracy: true, maximumAge: 10_000, timeout: 30_000 },
+    );
     return () => navigator.geolocation.clearWatch(id);
   }, [demoGps]);
 
@@ -314,18 +331,30 @@ export function CourierApp({ courierId, name }: { courierId: number; name: strin
         <div className="card muted small">Очікуємо пропозиції… Пропозиція діє 30 секунд.</div>
       ) : null}
 
+      {!demoGps && gps !== "ok" ? (
+        <div className={`alert small ${gps === "waiting" ? "alert-warn" : "alert-danger"}`} data-testid="gps-status" data-gps={gps}>
+          {gps === "waiting"
+            ? "Визначаємо місцезнаходження за GPS телефона…"
+            : gps === "denied"
+              ? "Доступ до геолокації заборонено. Дозвольте його для цього сайту в налаштуваннях браузера — без координат ви не отримуватимете замовлення поблизу."
+              : "GPS недоступний (немає сигналу або браузер не підтримує геолокацію). Координати не надсилаються, поки GPS не з'явиться."}
+        </div>
+      ) : null}
       <CityMap fit={markers.length > 1} height={300} markers={markers} />
       <label className="small" style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
         <input
           type="checkbox"
           checked={demoGps}
+          data-testid="demo-gps"
           onChange={async (e) => {
             setDemoGps(e.target.checked);
             await kv.set("demoGps", e.target.checked);
           }}
           style={{ marginTop: 3 }}
         />
-        <span>Демо-GPS (рух до цілі симулюється). Вимкніть, щоб використовувати GPS телефона.</span>
+        <span data-testid="gps-mode">
+          {demoGps ? "Демо-GPS увімкнено: рух до цілі симулюється, реальний GPS не використовується." : "Демо-GPS (лише для тестування): симулювати рух замість GPS телефона."}
+        </span>
       </label>
     </div>
   );

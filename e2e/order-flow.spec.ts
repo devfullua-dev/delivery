@@ -32,11 +32,20 @@ test("order -> kitchen -> offline courier -> delivered", async ({ browser }) => 
   const p = pick.rows[0]!;
   // Clean slate for the test courier (previous runs).
   await db.query("UPDATE courier_offers SET state = 'withdrawn' WHERE courier_id = $1 AND state = 'pending'", [COURIER]);
+  // An earlier interrupted run may have left the test courier with an active order: cancel it like an operator would.
+  const stuck = await db.query<{ id: string }>("SELECT id::text FROM orders WHERE courier_id = $1 AND status IN ('courier_to_restaurant', 'in_transit')", [COURIER]);
   await db.end();
+  if (stuck.rows.length) {
+    const op = await browser.newContext();
+    await login(op, 1);
+    for (const o of stuck.rows) await op.request.post(`/api/support/orders/${o.id}/cancel`, { data: { reason: "e2e cleanup", refund: "full" } });
+    await op.close();
+  }
 
   const customer = await browser.newContext();
   const kitchen = await browser.newContext();
-  const courier = await browser.newContext();
+  // The courier app uses the phone GPS by default: emulate it standing at the restaurant.
+  const courier = await browser.newContext({ geolocation: { latitude: p.lat, longitude: p.lng }, permissions: ["geolocation"] });
 
   // --- courier comes on shift standing at the restaurant (nearest free courier => gets the offer)
   await login(courier, COURIER);

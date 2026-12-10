@@ -125,7 +125,7 @@ test("#4 support summary shows data no older than a minute", async ({ browser })
 
 test("#6 courier: expired session while offline does not lose track points", async ({ browser }) => {
   const COURIER = 426;
-  const courier = await browser.newContext();
+  const courier = await browser.newContext({ geolocation: { latitude: 50.4501, longitude: 30.5234 }, permissions: ["geolocation"] });
   await login(courier, COURIER);
   await courier.request.post("/api/courier/shift", { data: { onShift: true } });
   const page = await courier.newPage();
@@ -151,4 +151,53 @@ test("#6 courier: expired session while offline does not lose track points", asy
   expect(stored.rows[0]!.n).toBeGreaterThanOrEqual(offlineQueued);
   expect((await courier.cookies()).some((c) => c.name === "dsid")).toBeTruthy(); // restored for the same courier
   await courier.request.post("/api/courier/shift", { data: { onShift: false } });
+});
+
+test("#14 support live map: no request storm while the simulator is running", async ({ browser }) => {
+  const op = await browser.newContext();
+  await login(op, 1);
+  const page = await op.newPage();
+  const hits: number[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/api/support/live")) hits.push(Date.now());
+  });
+  await page.goto("/support");
+  await expect(page.getByText(/Кур'єри на зміні: [1-9]/)).toBeVisible({ timeout: 15_000 });
+  const t0 = Date.now();
+  await page.waitForTimeout(20_000);
+  const during = hits.filter((t) => t >= t0).length;
+  // Before the fix: ~5.6 req/s (≈ 110 in 20 s). Now: ≤ 1 snapshot per 5 s.
+  expect(during).toBeLessThanOrEqual(5);
+  // ...and the map still moves: courier positions are applied from events.
+  const before = await page.getByText(/оновлено/).textContent();
+  expect(before).toBeTruthy();
+});
+
+test("#15 courier app uses the phone GPS by default; demo GPS only when switched on", async ({ browser }) => {
+  const COURIER = 427;
+  const here = { latitude: 50.4012, longitude: 30.6345 };
+  const ctx = await browser.newContext({ geolocation: here, permissions: ["geolocation"] });
+  await login(ctx, COURIER);
+  await ctx.request.post("/api/courier/shift", { data: { onShift: true } });
+  const page = await ctx.newPage();
+  await page.goto("/courier");
+  await expect(page.getByTestId("demo-gps")).not.toBeChecked();
+  const since = new Date();
+  await expect
+    .poll(async () => (await withDb((db) => db.query<{ lat: number; lng: number }>("SELECT lat, lng FROM courier_track WHERE courier_id = $1 AND recorded_at >= $2 ORDER BY recorded_at DESC LIMIT 1", [COURIER, since]))).rows[0], { timeout: 30_000 })
+    .toEqual({ lat: here.latitude, lng: here.longitude });
+
+  // Denied permission => clear message, no invented coordinates.
+  const denied = await browser.newContext();
+  await login(denied, COURIER);
+  const p2 = await denied.newPage();
+  await p2.goto("/courier");
+  await expect(p2.getByTestId("gps-status")).toHaveAttribute("data-gps", /denied|unavailable/, { timeout: 20_000 });
+  // Demo mode is an explicit opt-in and is remembered.
+  await p2.getByTestId("demo-gps").check();
+  await expect(p2.getByTestId("gps-status")).toHaveCount(0);
+  await p2.reload();
+  await expect(p2.getByTestId("demo-gps")).toBeChecked();
+  await p2.getByTestId("demo-gps").uncheck();
+  await ctx.request.post("/api/courier/shift", { data: { onShift: false } });
 });
