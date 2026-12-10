@@ -32,27 +32,76 @@ function beep(ctx: AudioContext | null) {
   });
 }
 
+export const SOUND_STORAGE_KEY = "kitchen-sound";
+/** on = sound plays; blocked = enabled, but the browser needs one click on the page (autoplay policy); off. */
+type SoundState = "off" | "on" | "blocked";
+
 export function KitchenBoard({ restaurantId, name }: { restaurantId: number; name: string }) {
   const [orders, setOrders] = useState<KitchenOrder[]>([]);
   const [menu, setMenu] = useState<MenuDish[]>([]);
   const [tab, setTab] = useState<"orders" | "menu">("orders");
   const [now, setNow] = useState(() => Date.now());
   const [error, setError] = useState<string | null>(null);
-  const [soundOn, setSoundOn] = useState(false);
+  const [sound, setSound] = useState<SoundState>("off");
   const audio = useRef<AudioContext | null>(null);
+  const soundWanted = useRef(false);
+
+  /** Creates/resumes the AudioContext; reports "blocked" until the browser allows audio. */
+  const armAudio = useCallback(async (): Promise<SoundState> => {
+    try {
+      audio.current = audio.current ?? new AudioContext();
+      if (audio.current.state !== "running") await Promise.race([audio.current.resume(), new Promise((r) => setTimeout(r, 300))]);
+      return audio.current.state === "running" ? "on" : "blocked";
+    } catch {
+      return "blocked";
+    }
+  }, []);
+
+  // The choice survives reloads (localStorage). After a reload browsers keep audio suspended until the
+  // first user gesture, so the page shows "click anywhere" and arms itself on the first click/key.
+  useEffect(() => {
+    let saved = false;
+    try {
+      saved = localStorage.getItem(SOUND_STORAGE_KEY) === "on";
+    } catch {
+      /* private mode */
+    }
+    if (!saved) return;
+    soundWanted.current = true;
+    void armAudio().then(setSound);
+    const onGesture = () => {
+      if (!soundWanted.current) return;
+      void armAudio().then((st) => {
+        setSound(st);
+        if (st === "on") {
+          window.removeEventListener("pointerdown", onGesture);
+          window.removeEventListener("keydown", onGesture);
+        }
+      });
+    };
+    window.addEventListener("pointerdown", onGesture);
+    window.addEventListener("keydown", onGesture);
+    return () => {
+      window.removeEventListener("pointerdown", onGesture);
+      window.removeEventListener("keydown", onGesture);
+    };
+  }, [armAudio]);
   const known = useRef<Set<string> | null>(null);
 
   const load = useCallback(async () => {
     try {
       const list = await api<KitchenOrder[]>("/api/kitchen/orders");
       const fresh = list.filter((o) => o.status === "accepted" && known.current && !known.current.has(o.id));
-      if (fresh.length > 0) beep(audio.current);
+      if (fresh.length > 0 && soundWanted.current) {
+        if (audio.current?.state !== "running") void armAudio().then(setSound);
+        beep(audio.current);
+      }
       known.current = new Set(list.map((o) => o.id));
       setOrders(list);
     } catch {
       /* keep */
     }
-  }, []);
+  }, [armAudio]);
   const loadMenu = useCallback(async () => {
     try {
       setMenu(await api<MenuDish[]>("/api/kitchen/menu"));
@@ -95,11 +144,25 @@ export function KitchenBoard({ restaurantId, name }: { restaurantId: number; nam
     await loadMenu();
   };
 
-  const enableSound = () => {
-    audio.current = audio.current ?? new AudioContext();
-    void audio.current.resume();
+  const enableSound = async () => {
+    soundWanted.current = true;
+    try {
+      localStorage.setItem(SOUND_STORAGE_KEY, "on");
+    } catch {
+      /* private mode: works until reload */
+    }
+    const st = await armAudio();
+    setSound(st);
     beep(audio.current);
-    setSoundOn(true);
+  };
+  const disableSound = () => {
+    soundWanted.current = false;
+    try {
+      localStorage.setItem(SOUND_STORAGE_KEY, "off");
+    } catch {
+      /* ignore */
+    }
+    setSound("off");
   };
 
   const active = orders.filter((o) => !["delivered", "cancelled"].includes(o.status));
@@ -113,12 +176,18 @@ export function KitchenBoard({ restaurantId, name }: { restaurantId: number; nam
           <LiveBadge status={live} />
         </div>
         <div className="row">
-          {!soundOn ? (
-            <button className="btn" onClick={enableSound} data-testid="sound-on">
+          {sound === "off" ? (
+            <button className="btn" onClick={() => void enableSound()} data-testid="sound-on">
               🔔 Увімкнути звук
             </button>
+          ) : sound === "blocked" ? (
+            <button className="btn" onClick={() => void enableSound()} data-testid="sound-blocked" title="Браузер блокує звук до першого кліку на сторінці">
+              🔇 Звук увімкнено — клацніть, щоб браузер дозволив
+            </button>
           ) : (
-            <span className="badge badge-ok">🔔 звук увімкнено</span>
+            <button className="btn" onClick={disableSound} data-testid="sound-state" title="Вимкнути звук">
+              🔔 Звук увімкнено
+            </button>
           )}
           <button className={`btn ${tab === "orders" ? "btn-primary" : ""}`} onClick={() => setTab("orders")}>
             Замовлення ({active.length})
