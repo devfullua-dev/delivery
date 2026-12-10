@@ -1,5 +1,5 @@
 import { db } from "../db";
-import { AppError, badRequest, conflict, notFound } from "../errors";
+import { badRequest, conflict, notFound } from "../errors";
 import { log } from "../log";
 import { announce, getOrder, transition, type Actor, type OrderRow } from "./orders";
 import { releasePromo } from "./promo";
@@ -64,26 +64,50 @@ export async function cancelOrder(input: CancelInput): Promise<OrderRow> {
  * and the payment stub enforces refunded + amount ≤ charged — no double refund, no refund over the charge.
  */
 const REFUNDABLE_STATUSES = new Set(["cancelled", "delivered"]);
-export async function operatorRefund(p: { orderId: string; amount: number; clientKey: string; operatorId: number; reason: string }): Promise<void> {
+export interface RefundResult {
+  refundId: string;
+  amount: number;
+  status: "pending" | "done";
+  /** true = this key was already processed; nothing new was requested. */
+  replay: boolean;
+}
+
+/**
+ * Operator refund (partial or full) of a delivered / cancelled order, idempotent by `clientKey`.
+ * Everything happens in ONE transaction under the order's row lock: look up the key first — a retry
+ * (sequential or concurrent) gets the stored result back instead of being re-checked against the
+ * remaining limit as if it were a new refund — then check the limit and enqueue.
+ */
+export async function operatorRefund(p: { orderId: string; amount: number; clientKey: string; operatorId: number; reason: string }): Promise<RefundResult> {
   if (!Number.isInteger(p.amount) || p.amount <= 0) throw badRequest("Некоректна сума");
   const key = `refund:${p.orderId}:${p.clientKey}`;
-  const existing = await db.read("refund_jobs.byKey", "SELECT id FROM refund_jobs WHERE key = $1", [key]);
-  if (existing[0]) return; // retry of the same operator action
-  const o = await getOrder(db, p.orderId);
-  if (!o) throw notFound();
-  if (!REFUNDABLE_STATUSES.has(o.status)) {
-    throw conflict("INVALID_STATE", "Повернення доступне для доставленого або скасованого замовлення; активне замовлення спершу скасуйте");
-  }
-  if (p.amount > o.paid_amount - o.refund_requested) {
-    throw conflict("REFUND_EXCEEDS", `Можна повернути не більше ${(o.paid_amount - o.refund_requested) / 100} ₴ (списано ${o.paid_amount / 100} ₴, уже заявлено ${o.refund_requested / 100} ₴)`);
-  }
-  try {
-    const ok = await enqueueRefund(db, { orderId: p.orderId, key, amount: p.amount, reason: p.reason, actorRole: "operator", actorId: p.operatorId });
+  const res = await db.tx("refund.operator", async (q) => {
+    const locked = await q.write<{ status: OrderRow["status"]; paid_amount: number; refund_requested: number }>(
+      "orders.lockForRefund",
+      "SELECT status, paid_amount, refund_requested FROM orders WHERE id = $1 FOR UPDATE",
+      [p.orderId],
+    );
+    const o = locked[0];
+    if (!o) throw notFound();
+    const prev = await q.read<{ id: string; amount: number; status: "pending" | "done" }>("refund_jobs.byKey", "SELECT id::text, amount, status FROM refund_jobs WHERE key = $1", [key]);
+    if (prev[0]) {
+      if (prev[0].amount !== p.amount) {
+        throw conflict("IDEMPOTENCY_KEY_REUSED", `Цей ключ уже використано для повернення ${prev[0].amount / 100} ₴; для нової суми потрібна нова операція`);
+      }
+      return { refundId: prev[0].id, amount: prev[0].amount, status: prev[0].status, replay: true };
+    }
+    if (!REFUNDABLE_STATUSES.has(o.status)) {
+      throw conflict("INVALID_STATE", "Повернення доступне для доставленого або скасованого замовлення; активне замовлення спершу скасуйте");
+    }
+    if (p.amount > o.paid_amount - o.refund_requested) {
+      throw conflict("REFUND_EXCEEDS", `Можна повернути не більше ${(o.paid_amount - o.refund_requested) / 100} ₴ (списано ${o.paid_amount / 100} ₴, уже заявлено ${o.refund_requested / 100} ₴)`);
+    }
+    const ok = await enqueueRefund(q, { orderId: p.orderId, key, amount: p.amount, reason: p.reason, actorRole: "operator", actorId: p.operatorId });
     if (!ok) throw conflict("REFUND_EXCEEDS", "Сума повернень перевищила б списану суму");
-  } catch (e) {
-    if (e instanceof AppError) throw e;
-    if ((e as { code?: string }).code === "23505") return; // concurrent identical request
-    throw e;
-  }
-  kickRefunds();
+    const [job] = await q.read<{ id: string }>("refund_jobs.byKey", "SELECT id::text FROM refund_jobs WHERE key = $1", [key]);
+    return { refundId: job!.id, amount: p.amount, status: "pending" as const, replay: false };
+  });
+  if (res.replay) log.info("refund.replay", { orderId: p.orderId, refundId: res.refundId, amount: res.amount });
+  else kickRefunds();
+  return res;
 }

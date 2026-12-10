@@ -88,3 +88,41 @@ describe("refunds on a delivered order", () => {
     await expect(operatorRefund({ orderId: o.orderId, amount: 100, clientKey: randomUUID(), operatorId: 1, reason: "x" })).rejects.toMatchObject({ code: "INVALID_STATE" });
   });
 });
+
+/** Regression #13: a retry with the same key returns the first result, never "amount exceeded". */
+describe("refund retries with the same idempotency key", () => {
+  it("sequential retry after the order is fully refunded: same refund, no REFUND_EXCEEDS", async () => {
+    const c = await createCustomer();
+    const o = await placeOrder(c);
+    await deliverOrder(o.orderId);
+    const key = randomUUID();
+    const first = await operatorRefund({ orderId: o.orderId, amount: o.total, clientKey: key, operatorId: 1, reason: "all" });
+    await drainRefunds(o.orderId);
+    const again = await operatorRefund({ orderId: o.orderId, amount: o.total, clientKey: key, operatorId: 1, reason: "all" });
+    expect(again).toMatchObject({ refundId: first.refundId, amount: o.total, replay: true, status: "done" });
+    expect(first.replay).toBe(false);
+    expect((await refunded(o.orderId)).provider).toBe(o.total);
+  });
+
+  it("concurrent duplicates of one request (lost answer + retry): one refund, no false error", async () => {
+    const c = await createCustomer();
+    const o = await placeOrder(c);
+    await deliverOrder(o.orderId);
+    const key = randomUUID();
+    const amount = o.total - 100; // leaves less than `amount` for the duplicate, as in the bug report
+    const res = await Promise.all(Array.from({ length: 5 }, () => operatorRefund({ orderId: o.orderId, amount, clientKey: key, operatorId: 1, reason: "x" })));
+    expect(new Set(res.map((r) => r.refundId)).size).toBe(1);
+    expect(res.filter((r) => !r.replay)).toHaveLength(1);
+    await drainRefunds(o.orderId);
+    expect(await refunded(o.orderId)).toMatchObject({ jobs: [amount], provider: amount });
+  });
+
+  it("the same key with a different amount is rejected explicitly", async () => {
+    const c = await createCustomer();
+    const o = await placeOrder(c);
+    await deliverOrder(o.orderId);
+    const key = randomUUID();
+    await operatorRefund({ orderId: o.orderId, amount: 1000, clientKey: key, operatorId: 1, reason: "x" });
+    await expect(operatorRefund({ orderId: o.orderId, amount: 2000, clientKey: key, operatorId: 1, reason: "x" })).rejects.toMatchObject({ code: "IDEMPOTENCY_KEY_REUSED" });
+  });
+});

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import type { OrderView } from "@/lib/domain/access";
 import { ACTOR_LABEL, EVENT_KIND_LABEL, eventReasonLabel, STATUS_LABEL, type OrderStatus } from "@/lib/domain/status";
-import { api, uuid } from "@/lib/client";
+import { api, ApiRequestError, uuid } from "@/lib/client";
 import { formatUAH, parseUAH } from "@/lib/money";
 import { fmtDateTime } from "@/lib/ui";
 
@@ -15,6 +15,7 @@ export function OperatorPanel({ order, onChanged }: { order: OrderView; onChange
   const [amount, setAmount] = useState("");
   const [extra, setExtra] = useState("");
   const [refundKey, setRefundKey] = useState(() => uuid());
+  const [retry, setRetry] = useState<{ key: string; kop: number } | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const available = order.paidAmount - order.refundRequested;
@@ -48,9 +49,17 @@ export function OperatorPanel({ order, onChanged }: { order: OrderView; onChange
         }),
       mode === "partial" && partialKop ? `Замовлення скасовано, повернення ${formatUAH(partialKop)} поставлено в чергу` : "Замовлення скасовано",
     );
-  const refund = (kop: number) =>
+  // If the answer is lost (network / 5xx), the SAME key and amount are kept for "Повторити": the server
+  // returns the already-made refund instead of re-checking the amount against the reduced limit.
+  const refund = (kop: number, key = refundKey) =>
     run(async () => {
-      await api(`/api/support/orders/${order.id}/refund`, { method: "POST", json: { amount: kop, key: refundKey, reason: "operator refund" } });
+      try {
+        await api(`/api/support/orders/${order.id}/refund`, { method: "POST", json: { amount: kop, reason: "operator refund" }, headers: { "Idempotency-Key": key } });
+      } catch (e) {
+        if (!(e instanceof ApiRequestError) || e.status >= 500) setRetry({ key, kop });
+        throw e;
+      }
+      setRetry(null);
       setRefundKey(uuid());
       setExtra("");
     }, `Повернення ${formatUAH(kop)} поставлено в чергу`);
@@ -65,6 +74,14 @@ export function OperatorPanel({ order, onChanged }: { order: OrderView; onChange
           Списано {formatUAH(order.paidAmount)} · заявлено на повернення {formatUAH(order.refundRequested)} · повернуто {formatUAH(order.refundedAmount)}
         </div>
         {msg ? <div className={`alert small ${msg.ok ? "alert-ok" : "alert-danger"}`}>{msg.text}</div> : null}
+        {retry ? (
+          <div className="alert alert-warn small row between" data-testid="op-refund-retry-box">
+            <span>Відповідь на повернення {formatUAH(retry.kop)} не дійшла. Повтор з тим самим ключем не поверне гроші двічі.</span>
+            <button className="btn btn-sm" disabled={busy} onClick={() => refund(retry.kop, retry.key)} data-testid="op-refund-retry">
+              Повторити
+            </button>
+          </div>
+        ) : null}
         {canCancel ? (
           <div className="row" style={{ alignItems: "end" }}>
             <label style={{ flex: 2 }}>
