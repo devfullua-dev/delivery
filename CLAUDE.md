@@ -45,11 +45,13 @@ migrate (one-shot: міграції + ідемпотентний сід)        
 - Суми від людей (гривні) — тільки через `parseUAH` (`src/lib/money.ts`); в API суми — цілі копійки, режим повернення явний (`refund: full|partial|none`). Невалідна сума = 400, ніколи «повернути все».
 - Редиректи за параметром користувача (`?next=`) — тільки через `safeNextPath` (`src/lib/safe-redirect.ts`), і на сервері, і на клієнті.
 - Кеш з вимогою свіжості — рахуй вік від часу знімка даних (`generatedAt`), а не від часу запису в кеш, щоб шари кешу не складались.
+- Кешуй лише дані, не залежні від часу й клієнта: «відкрито зараз» — через `isOpenAt` (`src/lib/hours.ts`) на кожен запит; ключ кешу не містить координат/ідентифікаторів клієнта (пошук = спільний знімок `catalogSnapshot()` + фільтр у пам'яті). Будь-яка зміна меню/стоп-листа/графіка/зони → `menuChanged()` / `catalogChanged()`.
+- Читання з повільного сховища через кеш — тільки `cached()` (single-flight у процесі + `lock:` між інстансами); не обгортай його власним кешем без об'єднання запитів.
 - Офлайн-черга кур'єра: видаляти елемент лише після 2xx; 401/403/409 `COURIER_MISMATCH` — зберігати й відновлювати сесію того самого кур'єра.
 
 ## Логування
 JSON-рядки (`src/lib/log.ts`), у кожному `instance`. Обов'язкові події:
 `storage` (op, query, rows, ms) · `payment.charge|refund` (ms, result) · `order.status` (from, to, reason, actor) ·
 `timer.fired` (restaurant_timeout / offer_expired) · `courier.offer` · `courier.action` · `redis.unavailable|recovered` ·
-`checkout.joined_cart_order` (другий пристрій приєднався до замовлення кошика) · `courier.clock_skew` (корекція часу точок треку).
+`checkout.joined_cart_order` (другий пристрій приєднався до замовлення кошика) · `cache.load` / `cache.coalesced` (single-flight) · `courier.clock_skew` (корекція часу точок треку).
 Не логувати телефони/адреси клієнтів.
