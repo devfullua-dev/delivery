@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { api, ApiRequestError } from "@/lib/client";
+import { safeNextPath } from "@/lib/safe-redirect";
 
 export interface LoginUser {
   id: number;
@@ -34,7 +35,9 @@ export function LoginPicker({ users, initialRole = "customer", next = null }: { 
     setError(null);
     try {
       await api("/api/auth/login", { method: "POST", json: { userId: u.id } });
-      router.push(next && u.role === initialRole ? next : GROUPS.find((g) => g.role === u.role)?.home ?? "/");
+      const home = GROUPS.find((g) => g.role === u.role)?.home ?? "/";
+      // Re-validated on the client too: a crafted prop/URL can never send the user off-site.
+      router.push(next && u.role === initialRole ? safeNextPath(next, home) : home);
       router.refresh();
     } catch (e) {
       setError(e instanceof ApiRequestError ? e.message : "Не вдалося увійти");

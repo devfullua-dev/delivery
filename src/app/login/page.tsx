@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { db } from "@/lib/db";
 import { cached } from "@/lib/redis";
+import { safeNextPath } from "@/lib/safe-redirect";
 import { getViewer, type Role } from "@/lib/session";
 import { LoginPicker, type LoginUser } from "./LoginPicker";
 
@@ -13,8 +14,8 @@ type SP = Promise<Record<string, string | string[] | undefined>>;
 
 export default async function LoginPage({ searchParams }: { searchParams: SP }) {
   const sp = await searchParams;
-  // Only same-site paths: never redirect to another origin.
-  const next = typeof sp.next === "string" && sp.next.startsWith("/") && !sp.next.startsWith("//") ? sp.next : null;
+  // Only same-site paths: never redirect to another origin (see safeNextPath).
+  const next = typeof sp.next === "string" && safeNextPath(sp.next, "") ? safeNextPath(sp.next) : null;
   const role = isRole(sp.role) ? sp.role : null;
   const viewer = sp.denied ? await getViewer() : null;
   const users = await cached("cache:login-users", 60, () =>
