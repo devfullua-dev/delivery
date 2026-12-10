@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { CityMap } from "@/components/CityMap";
 import { MenuWithCart } from "@/components/cart/MenuWithCart";
+import { OpenBadge } from "@/components/cart/OpenBadge";
+import { config } from "@/lib/config";
 import { addressesForRestaurant, formatHours, getRestaurant } from "@/lib/domain/catalog";
 import Link from "next/link";
 import { getViewer } from "@/lib/session";
@@ -35,7 +37,7 @@ export default async function RestaurantPage({ params }: { params: Params }) {
             <span>★ {r.rating.toFixed(1)}</span>
             <span>{formatHours(r.open_min, r.close_min)}</span>
             <span>{r.address}</span>
-            {r.is_open ? <span className="badge badge-ok">Відкрито</span> : <span className="badge badge-danger">Зачинено</span>}
+            <OpenBadge open={r.open_min} close={r.close_min} timeZone={config.timezone()} initial={r.is_open} />
           </div>
           <p className="small" style={{ margin: 0 }}>{r.description}</p>
         </div>
@@ -50,7 +52,7 @@ export default async function RestaurantPage({ params }: { params: Params }) {
           <Link href="/">Ресторани, що доставляють до вас</Link>
         </div>
       ) : null}
-      <MenuWithCart restaurant={{ id: r.id, slug: r.slug, name: r.name, isOpen: r.is_open, deliverable }} dishes={r.dishes} viewer={viewer ? { id: viewer.id, role: viewer.role } : null} />
+      <MenuWithCart restaurant={{ id: r.id, slug: r.slug, name: r.name, isOpen: r.is_open, hours: { open: r.open_min, close: r.close_min, timeZone: config.timezone() }, deliverable }} dishes={r.dishes} viewer={viewer ? { id: viewer.id, role: viewer.role } : null} />
     </div>
   );
 }

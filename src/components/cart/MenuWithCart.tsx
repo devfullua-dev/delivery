@@ -8,10 +8,11 @@ import type { Dish } from "@/lib/domain/catalog";
 import { api, ApiRequestError } from "@/lib/client";
 import { formatUAH } from "@/lib/money";
 import { LiveBadge, useLive } from "../useLive";
+import { useOpenNow } from "../useOpenNow";
 import { CartPanel } from "./CartPanel";
 
 interface Props {
-  restaurant: { id: number; slug: string; name: string; isOpen: boolean; deliverable: boolean };
+  restaurant: { id: number; slug: string; name: string; isOpen: boolean; hours: { open: number; close: number; timeZone: string }; deliverable: boolean };
   dishes: Dish[];
   viewer: { id: number; role: string } | null;
 }
@@ -19,6 +20,7 @@ interface Props {
 export function MenuWithCart({ restaurant, dishes, viewer }: Props) {
   const router = useRouter();
   const isCustomer = viewer?.role === "customer";
+  const isOpen = useOpenNow(restaurant.hours, restaurant.isOpen);
   const [cart, setCart] = useState<CartView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
@@ -108,7 +110,7 @@ export function MenuWithCart({ restaurant, dishes, viewer }: Props) {
                         <button className="btn btn-sm" disabled={d.is_stopped} onClick={() => setQty(d.id, q + 1)} aria-label="Більше">+</button>
                       </div>
                     ) : (
-                      <button className="btn btn-sm" disabled={d.is_stopped || !restaurant.isOpen || !restaurant.deliverable} onClick={() => setQty(d.id, 1)} data-testid={`add-${d.id}`}>
+                      <button className="btn btn-sm" disabled={d.is_stopped || !isOpen || !restaurant.deliverable} onClick={() => setQty(d.id, 1)} data-testid={`add-${d.id}`}>
                         Додати
                       </button>
                     )

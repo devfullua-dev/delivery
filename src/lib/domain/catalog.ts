@@ -1,6 +1,7 @@
 import { config } from "../config";
 import { db } from "../db";
-import { cached, invalidate, publish } from "../redis";
+import { isOpenAt } from "../hours";
+import { cached, invalidate, onRedisRecovered, publish, tryRedis } from "../redis";
 
 export interface RestaurantCard {
   id: number;
@@ -34,54 +35,102 @@ export interface RestaurantDetails extends Omit<RestaurantCard, "matched_dishes"
   dishes: Dish[];
 }
 
-const OPEN_SQL = `(CASE
-   WHEN r.open_min = 0 AND r.close_min = 1440 THEN true
-   WHEN r.open_min < r.close_min THEN m.now_min >= r.open_min AND m.now_min < r.close_min
-   ELSE m.now_min >= r.open_min OR m.now_min < r.close_min END)`;
-const NOW_MIN_SQL = `(SELECT (extract(hour FROM now() AT TIME ZONE $1) * 60 + extract(minute FROM now() AT TIME ZONE $1))::int AS now_min) m`;
-
 export async function listCuisines(): Promise<string[]> {
   return cached("cache:cuisines", 300, async () =>
     (await db.read<{ cuisine: string }>("restaurants.cuisines", "SELECT DISTINCT cuisine FROM restaurants ORDER BY cuisine")).map((r) => r.cuisine),
   );
 }
 
+/** Everything search needs, for ALL restaurants — small (dozens of rows) and the same for every client. */
+interface CatalogRestaurant extends Omit<RestaurantCard, "is_open" | "matched_dishes"> {
+  zone: [number, number][];
+  /** Only dishes that are NOT on the stop-list, in menu order. */
+  dishes: string[];
+}
+interface CatalogSnapshot {
+  generatedAt: string;
+  restaurants: CatalogRestaurant[];
+}
+
 /**
- * Restaurants that are open right now and deliver to the given point (polygon containment is
- * checked by PostgreSQL: `zone @> point(lng, lat)`), filtered by name / dish and cuisine.
+ * Search cache design (one shared key instead of one per client coordinates):
+ * - `cache:catalog:<ver>` holds the catalog snapshot; `cache:catalog:ver` is bumped (INCR) on every
+ *   stop-list / menu / restaurant change, so the next request of ANY instance reads a fresh snapshot;
+ * - a copy is memoised in the process while the version is unchanged (no Redis JSON parse per request);
+ * - delivery zone, "open now" (clock), name/dish text and cuisine are applied in memory on every
+ *   request, so the address does not fragment the cache and opening hours are never stale.
+ * Without Redis: process copy lives ≤ 3 s (the other instance cannot tell us about changes).
  */
-export async function searchRestaurants(p: { point: { lat: number; lng: number } | null; q: string; cuisine: string }): Promise<RestaurantCard[]> {
-  const params: unknown[] = [config.timezone()];
-  const where: string[] = [];
-  if (p.point) {
-    params.push(p.point.lng, p.point.lat);
-    where.push(`r.zone @> point($${params.length - 1}, $${params.length})`);
-    where.push(OPEN_SQL);
-  }
-  let matched = "NULL::text[]";
-  if (p.q) {
-    params.push(`%${p.q.replace(/[%_\\]/g, "\\$&")}%`);
-    const i = params.length;
-    where.push(`(r.name ILIKE $${i} OR EXISTS (SELECT 1 FROM dishes d WHERE d.restaurant_id = r.id AND d.name ILIKE $${i}))`);
-    matched = `ARRAY(SELECT d.name FROM dishes d WHERE d.restaurant_id = r.id AND d.name ILIKE $${i} ORDER BY d.id LIMIT 3)`;
-  }
-  if (p.cuisine) {
-    params.push(p.cuisine);
-    where.push(`r.cuisine = $${params.length}`);
-  }
-  const key = `cache:search:${JSON.stringify([p.point, p.q.toLowerCase(), p.cuisine])}`;
-  // Short TTL: opening hours change once a minute at most; menu changes invalidate explicitly.
-  return cached(key, 20, () =>
-    db.read<RestaurantCard>(
-      "restaurants.search",
-      `SELECT r.id, r.slug, r.name, r.cuisine, r.description, r.address, r.rating::float AS rating, r.prep_minutes,
-              r.open_min, r.close_min, r.lat, r.lng, ${OPEN_SQL} AS is_open, ${matched} AS matched_dishes
-       FROM restaurants r, ${NOW_MIN_SQL}
-       ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-       ORDER BY ${OPEN_SQL} DESC, r.rating DESC, r.id`,
-      params,
-    ),
+const CATALOG_VER_KEY = "cache:catalog:ver";
+const CATALOG_TTL_SEC = 120;
+const MEMO_TTL_MS = 60_000;
+const MEMO_TTL_NO_REDIS_MS = 3_000;
+const g = globalThis as unknown as { __catalogMemo?: { ver: string; at: number; snap: CatalogSnapshot } };
+
+async function loadCatalog(): Promise<CatalogSnapshot> {
+  const generatedAt = new Date().toISOString();
+  const rows = await db.read<Omit<CatalogRestaurant, "zone"> & { zone: string }>(
+    "restaurants.catalog",
+    `SELECT r.id, r.slug, r.name, r.cuisine, r.description, r.address, r.rating::float AS rating, r.prep_minutes,
+            r.open_min, r.close_min, r.lat, r.lng, r.zone::text AS zone,
+            ARRAY(SELECT d.name FROM dishes d WHERE d.restaurant_id = r.id AND NOT d.is_stopped ORDER BY d.id) AS dishes
+       FROM restaurants r ORDER BY r.id`,
   );
+  return { generatedAt, restaurants: rows.map((r) => ({ ...r, zone: parsePolygon(r.zone) })) };
+}
+
+export async function catalogSnapshot(): Promise<CatalogSnapshot> {
+  const ver = await tryRedis("catalog.ver", async (r) => (await r.get(CATALOG_VER_KEY)) ?? "0", null);
+  const memo = g.__catalogMemo;
+  const now = Date.now();
+  if (memo && memo.ver === (ver ?? "no-redis") && now - memo.at < (ver === null ? MEMO_TTL_NO_REDIS_MS : MEMO_TTL_MS)) return memo.snap;
+  const snap = await cached(`cache:catalog:${ver ?? "local"}`, CATALOG_TTL_SEC, loadCatalog);
+  g.__catalogMemo = { ver: ver ?? "no-redis", at: now, snap };
+  return snap;
+}
+
+/** Drop every cached view of the catalog (all instances): stop-list, prices, hours, zones. */
+export async function catalogChanged(): Promise<void> {
+  g.__catalogMemo = undefined;
+  await tryRedis("catalog.bump", (r) => r.incr(CATALOG_VER_KEY), 0);
+}
+// Changes made while Redis was down never bumped the version: start from a clean slate.
+onRedisRecovered(() => void catalogChanged());
+
+/** Ray casting; polygon points are [lng, lat] (the same as PostgreSQL `zone @> point(lng, lat)`). */
+export function inZone(zone: [number, number][], lng: number, lat: number): boolean {
+  let inside = false;
+  for (let i = 0, j = zone.length - 1; i < zone.length; j = i++) {
+    const [xi, yi] = zone[i]!;
+    const [xj, yj] = zone[j]!;
+    if (yi > lat !== yj > lat && lng < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Restaurants that are OPEN right now (and, with a point, deliver there), filtered by name / dish and
+ * cuisine. Dishes on the stop-list neither match nor show up as "found dishes". Served from the shared
+ * catalog snapshot: a cache hit costs no storage read.
+ */
+export async function searchRestaurants(p: { point: { lat: number; lng: number } | null; q: string; cuisine: string }, now = new Date()): Promise<RestaurantCard[]> {
+  const snap = await catalogSnapshot();
+  const tz = config.timezone();
+  const q = p.q.trim().toLocaleLowerCase("uk");
+  const out: RestaurantCard[] = [];
+  for (const r of snap.restaurants) {
+    if (p.cuisine && r.cuisine !== p.cuisine) continue;
+    if (!isOpenAt(r.open_min, r.close_min, now, tz)) continue;
+    if (p.point && !inZone(r.zone, p.point.lng, p.point.lat)) continue;
+    let matched: string[] | null = null;
+    if (q) {
+      matched = r.dishes.filter((d) => d.toLocaleLowerCase("uk").includes(q)).slice(0, 3);
+      if (matched.length === 0 && !r.name.toLocaleLowerCase("uk").includes(q)) continue;
+    }
+    const { zone: _zone, dishes: _dishes, ...card } = r;
+    out.push({ ...card, is_open: true, matched_dishes: matched });
+  }
+  return out.sort((a, b) => b.rating - a.rating || a.id - b.id);
 }
 
 function parsePolygon(s: string): [number, number][] {
@@ -93,22 +142,26 @@ function parsePolygon(s: string): [number, number][] {
 
 export const menuCacheKey = (slug: string) => `cache:menu:${slug}`;
 
-export async function getRestaurant(slug: string): Promise<RestaurantDetails | null> {
-  return cached(menuCacheKey(slug), 30, async () => {
-    const rows = await db.read<Omit<RestaurantDetails, "zone" | "dishes"> & { zone: string; dishes: Dish[] }>(
+/**
+ * Restaurant + full menu. The cached part has no time-dependent fields; `is_open` is computed from the
+ * clock on every call (no "open/closed" lag), and menu changes invalidate the key explicitly.
+ */
+export async function getRestaurant(slug: string, now = new Date()): Promise<RestaurantDetails | null> {
+  const r = await cached(menuCacheKey(slug), 60, async () => {
+    const rows = await db.read<Omit<RestaurantDetails, "zone" | "dishes" | "is_open"> & { zone: string; dishes: Dish[] }>(
       "restaurants.withMenu",
       `SELECT r.id, r.slug, r.name, r.cuisine, r.description, r.address, r.rating::float AS rating, r.prep_minutes,
-              r.open_min, r.close_min, r.lat, r.lng, r.zone::text AS zone, ${OPEN_SQL} AS is_open,
+              r.open_min, r.close_min, r.lat, r.lng, r.zone::text AS zone,
               COALESCE((SELECT json_agg(json_build_object('id', d.id, 'restaurant_id', d.restaurant_id, 'name', d.name,
                  'description', d.description, 'category', d.category, 'price', d.price, 'is_stopped', d.is_stopped) ORDER BY d.category, d.id)
                  FROM dishes d WHERE d.restaurant_id = r.id), '[]'::json) AS dishes
-       FROM restaurants r, ${NOW_MIN_SQL} WHERE r.slug = $2`,
-      [config.timezone(), slug],
+       FROM restaurants r WHERE r.slug = $1`,
+      [slug],
     );
-    const r = rows[0];
-    if (!r) return null;
-    return { ...r, zone: parsePolygon(r.zone) };
+    const row = rows[0];
+    return row ? { ...row, zone: parsePolygon(row.zone) } : null;
   });
+  return r ? { ...r, is_open: isOpenAt(r.open_min, r.close_min, now, config.timezone()) } : null;
 }
 
 export async function restaurantSlug(id: number): Promise<string | null> {
@@ -116,10 +169,11 @@ export async function restaurantSlug(id: number): Promise<string | null> {
   return rows[0]?.slug ?? null;
 }
 
-/** Called after stop-list / price changes: drop caches and push a live event to every open menu & cart. */
+/** Called after stop-list / price / hours changes: drop caches and push a live event to every open menu & cart. */
 export async function menuChanged(restaurantId: number, change: Record<string, unknown>): Promise<void> {
   const slug = await restaurantSlug(restaurantId);
   if (slug) await invalidate(menuCacheKey(slug));
+  await catalogChanged();
   await publish(`menu:${restaurantId}`, { type: "menu", restaurantId, ...change });
 }
 
