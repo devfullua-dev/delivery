@@ -12,7 +12,7 @@ import { fmtTime } from "@/lib/ui";
 import { CityMap, type MapMarker } from "../CityMap";
 import { useLive } from "../useLive";
 import { kv, outbox, type OutboxItem } from "./idb";
-import { compressPhoto, flushOutbox, restoreSession, type Notice } from "./sync";
+import { compressPhoto, flushOutbox, type Notice } from "./sync";
 
 const GPS_EVERY_MS = 5000;
 const DEMO_STEP_M = 120;
@@ -50,10 +50,9 @@ export function CourierApp({ courierId, name }: { courierId: number; name: strin
 
   const loadState = useCallback(async () => {
     try {
-      let res = await fetch("/api/courier/state", { cache: "no-store" });
-      // Expired session: restore it for this courier instead of dropping to /login (which would stop
-      // the outbox). If that fails the queue stays in IndexedDB and a banner asks to log in again.
-      if (res.status === 401 && (await restoreSession(courierId))) res = await fetch("/api/courier/state", { cache: "no-store" });
+      const res = await fetch("/api/courier/state", { cache: "no-store" });
+      // Expired session: stay on this screen (the queue keeps recording into IndexedDB) and ask the
+      // courier to log in again; nothing is re-authenticated silently.
       if (res.status === 401 || res.status === 403) {
         setAuthLost(true);
         return;
@@ -84,6 +83,9 @@ export function CourierApp({ courierId, name }: { courierId: number; name: strin
 
   // Boot: cached state first (works offline), then network; register the Service Worker.
   useEffect(() => {
+    // Read synchronously, before any await: a click on the checkbox during boot must not be
+    // overwritten by a late read of the old value.
+    setDemoGps(readDemoGps());
     void (async () => {
       const cached = await kv.get<CourierState>(`state:${courierId}`);
       if (cached) {
@@ -93,8 +95,6 @@ export function CourierApp({ courierId, name }: { courierId: number; name: strin
           setMe(pos.current);
         }
       }
-      const savedDemo = await kv.get<boolean>("demoGps");
-      if (savedDemo !== undefined) setDemoGps(savedDemo);
       await refreshQueue();
       await loadState();
       await sync();
@@ -347,9 +347,11 @@ export function CourierApp({ courierId, name }: { courierId: number; name: strin
           type="checkbox"
           checked={demoGps}
           data-testid="demo-gps"
-          onChange={async (e) => {
+          onChange={(e) => {
+            // Saved synchronously (localStorage), so a reload right after the click keeps it;
+            // the old IndexedDB write was async and could be lost.
+            writeDemoGps(e.target.checked);
             setDemoGps(e.target.checked);
-            await kv.set("demoGps", e.target.checked);
           }}
           style={{ marginTop: 3 }}
         />
@@ -359,4 +361,24 @@ export function CourierApp({ courierId, name }: { courierId: number; name: strin
       </label>
     </div>
   );
+}
+
+const DEMO_GPS_KEY = "courier:demoGps";
+
+/** Demo GPS is an explicit opt-in: anything but a stored "1" (no storage, private mode) means off. */
+function readDemoGps(): boolean {
+  try {
+    return window.localStorage.getItem(DEMO_GPS_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeDemoGps(on: boolean): void {
+  try {
+    if (on) window.localStorage.setItem(DEMO_GPS_KEY, "1");
+    else window.localStorage.removeItem(DEMO_GPS_KEY);
+  } catch {
+    // storage unavailable: the choice lasts for this page only
+  }
 }

@@ -114,14 +114,24 @@ export function assertSameCourier(claimed: unknown, viewerId: number): void {
 const MAX_SKEW_MS = 24 * 3600 * 1000;
 
 /**
+ * How far the device clock is behind (+) or ahead (−) of the server, from the moment the request was
+ * sent by the device's clock (`sentAt`). Below 2 s it is network noise; above a day it is bogus. The
+ * SAME correction must be applied to everything a device timestamps — track points AND actions —
+ * otherwise the delivery time and the track disagree (holes or tails after trimming).
+ */
+export function deviceClockSkewMs(sentAt: string | null | undefined, serverNow = Date.now()): number {
+  const sent = sentAt ? Date.parse(sentAt) : NaN;
+  const skewMs = Number.isNaN(sent) ? 0 : serverNow - sent;
+  return Math.abs(skewMs) < 2000 || Math.abs(skewMs) > MAX_SKEW_MS ? 0 : skewMs;
+}
+
+/**
  * Normalises a batch: picks `recordedAt` (or legacy `at`), drops invalid points, and shifts all
  * timestamps by (server now − sentAt) when the device clock is off by more than 2 s, so points
  * recorded offline land at their real time in the operator's track.
  */
 export function normaliseTrack(points: TrackPointInput[], sentAt: string | undefined, serverNow = Date.now()): { points: TrackPoint[]; skewMs: number } {
-  const sent = sentAt ? Date.parse(sentAt) : NaN;
-  let skewMs = Number.isNaN(sent) ? 0 : serverNow - sent;
-  if (Math.abs(skewMs) < 2000 || Math.abs(skewMs) > MAX_SKEW_MS) skewMs = 0;
+  const skewMs = deviceClockSkewMs(sentAt, serverNow);
   const out: TrackPoint[] = [];
   for (const p of points.slice(0, 2000)) {
     const raw = p.recordedAt ?? p.at;
@@ -184,6 +194,8 @@ export interface CourierActionInput {
   orderId: string;
   kind: ActionKind;
   clientAt: Date;
+  /** Device time when the request was sent; used to correct `clientAt` for clock skew. */
+  sentAt?: string | null;
   photo?: string | null;
 }
 export interface CourierActionResult {
@@ -197,6 +209,31 @@ export interface CourierActionResult {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
+ * May a delivery photo for this action be written to disk? Checked BEFORE anything is stored, so a
+ * courier can neither fill the shared volume with photos for other couriers' orders nor overwrite
+ * another courier's photo (files are named by the action id):
+ *  - re-sent action: the id must already belong to this courier and this order (else 409);
+ *  - new action: the order must be assigned to this courier right now. If it is not (reassigned or
+ *    taken away while offline) the photo is simply not stored — the action still goes through
+ *    `applyCourierAction`, which records the conflict and explains it to the courier.
+ */
+export async function mayStoreActionPhoto(courierId: number, actionId: string, orderId: string): Promise<boolean> {
+  if (!UUID_RE.test(actionId)) throw badRequest("Некоректний id дії");
+  const [r] = await db.read<{ action_courier: number | null; action_order: string | null; order_courier: number | null }>(
+    "courier.photoOwner",
+    `SELECT (SELECT courier_id FROM courier_actions WHERE id = $1) AS action_courier,
+            (SELECT order_id::text FROM courier_actions WHERE id = $1) AS action_order,
+            (SELECT courier_id FROM orders WHERE id = $2) AS order_courier`,
+    [actionId, orderId],
+  );
+  if (r?.action_courier != null) {
+    if (r.action_courier !== courierId || r.action_order !== orderId) throw conflict("ACTION_ID_TAKEN", "Цей id дії вже використано для іншої дії");
+    return true;
+  }
+  return r?.order_courier === courierId;
+}
+
+/**
  * Apply an (possibly offline, possibly re-sent) courier action exactly once.
  * 1. Insert the action row by its client UUID (ON CONFLICT DO NOTHING) — a duplicate returns the stored result.
  * 2. CAS the order status (guarded by courier_id). The server is the authority: if the order was
@@ -207,8 +244,13 @@ export async function applyCourierAction(courierId: number, a: CourierActionInpu
   if (!UUID_RE.test(a.id)) throw badRequest("Некоректний id дії");
   if (Number.isNaN(a.clientAt.getTime())) throw badRequest("Некоректний час дії");
   const target: OrderStatus = a.kind === "pickup" ? "in_transit" : "delivered";
-  // The client clock may be skewed; never accept an action time in the future.
-  const clientAt = a.clientAt.getTime() > Date.now() ? new Date() : a.clientAt;
+  // The device clock may be off: shift the action time exactly like the track points of that device
+  // (same `sentAt` rule), so "delivered at" and the track line up; never accept a time in the future.
+  const now = Date.now();
+  const skewMs = deviceClockSkewMs(a.sentAt, now);
+  if (skewMs !== 0) log.info("courier.clock_skew", { courierId, skewMs, actionId: a.id });
+  const corrected = a.clientAt.getTime() + skewMs;
+  const clientAt = new Date(Math.min(corrected, now));
 
   const out = await db.tx("courier.action", async (q) => {
     const ins = await q.write<{ id: string }>(

@@ -23,19 +23,6 @@ async function addNotices(list: Notice[]) {
   await kv.set("notices", [...list, ...cur].slice(0, 30));
 }
 
-/**
- * Re-issues the courier's session cookie (demo login = pick the account; in production this would be
- * a refresh token). Only the courier the queued items belong to is ever restored.
- */
-export async function restoreSession(courierId: number): Promise<boolean> {
-  try {
-    const res = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ userId: courierId }) });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
 /** 401 (expired), 403 (other role) or 409 COURIER_MISMATCH (cookie of another courier): never drop data. */
 async function isAuthProblem(res: Response): Promise<boolean> {
   if (res.status === 401 || res.status === 403) return true;
@@ -49,7 +36,8 @@ async function isAuthProblem(res: Response): Promise<boolean> {
  * the client guarantees order and persistence:
  *  - an item leaves IndexedDB ONLY after the server accepted it (2xx). Network errors, 5xx and auth
  *    problems keep everything in place — an expired session never punches holes in the track;
- *  - on 401 the session is restored once for the SAME courier and the request is retried;
+ *  - on 401 nothing is re-authenticated behind the courier's back (a courier id is not a credential):
+ *    the queue stays on the device and is sent after the courier logs in again explicitly;
  *  - items recorded under another courier id are never sent with the current cookie;
  *  - GPS points carry `recordedAt` (device time) and the batch carries `sentAt`, so the server can
  *    correct device clock skew; actions go strictly one by one in queue order.
@@ -60,25 +48,15 @@ export async function flushOutbox(courierId: number): Promise<SyncResult> {
     const items = (await outbox.all()).filter((i) => i.courierId === undefined || i.courierId === courierId);
     const notices: Notice[] = [];
     let sent = 0;
-    let restored = false;
 
-    /** fetch + one session restore on 401. Returns null when offline. */
+    /** Returns null when offline. */
     const send = async (make: () => RequestInit & { url: string }): Promise<Response | null> => {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const { url, ...init } = make();
-        let res: Response;
-        try {
-          res = await fetch(url, init);
-        } catch {
-          return null;
-        }
-        if (res.status === 401 && !restored && attempt === 0) {
-          restored = true;
-          if (await restoreSession(courierId)) continue;
-        }
-        return res;
+      const { url, ...init } = make();
+      try {
+        return await fetch(url, init);
+      } catch {
+        return null;
       }
-      return null;
     };
 
     const track = items.filter((i): i is Extract<OutboxItem, { type: "track" }> => i.type === "track");
@@ -101,7 +79,7 @@ export async function flushOutbox(courierId: number): Promise<SyncResult> {
     for (const a of actions) {
       const res = await send(() => {
         const form = new FormData();
-        form.set("meta", JSON.stringify({ id: a.id, orderId: a.orderId, kind: a.kind, clientAt: a.clientAt, courierId }));
+        form.set("meta", JSON.stringify({ id: a.id, orderId: a.orderId, kind: a.kind, clientAt: a.clientAt, sentAt: new Date().toISOString(), courierId }));
         if (a.photo) form.set("photo", a.photo, `${a.id}.jpg`);
         return { url: "/api/courier/actions", method: "POST", body: form };
       });

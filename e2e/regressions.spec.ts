@@ -124,7 +124,7 @@ test("#4 support summary shows data no older than a minute", async ({ browser })
   expect(Date.now() - Date.parse(s.generatedAt)).toBeLessThan(30_000);
 });
 
-test("#6 courier: expired session while offline does not lose track points", async ({ browser }) => {
+test("#6 courier: expired session while offline does not lose track points and is not renewed silently", async ({ browser }) => {
   const COURIER = 426;
   const courier = await browser.newContext({ geolocation: { latitude: 50.4501, longitude: 30.5234 }, permissions: ["geolocation"] });
   await login(courier, COURIER);
@@ -147,10 +147,16 @@ test("#6 courier: expired session while offline does not lose track points", asy
 
   await courier.clearCookies(); // session expired while the phone was offline
   await courier.setOffline(false);
+  // No silent re-login by courier id: the app asks to log in, and the points wait on the device.
+  await expect(page.getByTestId("auth-lost")).toBeVisible({ timeout: 30_000 });
+  expect((await courier.cookies()).some((c) => c.name === "dsid")).toBeFalsy();
+  expect(await queued()).toBeGreaterThanOrEqual(offlineQueued);
+
+  await login(courier, COURIER); // the courier logs in again explicitly
+  await page.goto("/courier");
   await expect.poll(queued, { timeout: 30_000 }).toBe(0);
   const stored = await withDb((db) => db.query<{ n: number }>("SELECT count(*)::int AS n FROM courier_track WHERE courier_id = $1 AND recorded_at >= $2", [COURIER, startedAt]));
   expect(stored.rows[0]!.n).toBeGreaterThanOrEqual(offlineQueued);
-  expect((await courier.cookies()).some((c) => c.name === "dsid")).toBeTruthy(); // restored for the same courier
   await courier.request.post("/api/courier/shift", { data: { onShift: false } });
 });
 
@@ -211,6 +217,10 @@ test("#16 a search link with a personal address keeps its filter for a friend", 
   await page.waitForURL(/at=addr-\d+.*ll=/);
   const link = page.url();
   expect(link).not.toMatch(/%D0%B2%D1%83%D0%BB|street/i); // no street name in the URL
+  // ...and no exact home point: only a ≈300 m area (the seeded address is 50.40751,30.46836)
+  const ll = new URL(link).searchParams.get("ll")!;
+  expect(ll).toMatch(/^\d+\.\d{4},\d+\.\d{4}$/);
+  expect(ll).not.toBe("50.40751,30.46836");
   const ownerCount = await page.getByTestId("results-count").textContent();
 
   for (const friend of [await browser.newContext(), await browser.newContext()]) {
@@ -218,7 +228,7 @@ test("#16 a search link with a personal address keeps its filter for a friend", 
     const f = await friend.newPage();
     await f.goto(link);
     await expect(f.getByTestId("results-count")).toHaveText(ownerCount!);
-    await expect(f.getByText("адресу з посилання").first()).toBeVisible();
+    await expect(f.getByText("район з посилання").first()).toBeVisible();
     await friend.close();
   }
   // a logged-in friend with their own addresses gets the shared point too, not their own address

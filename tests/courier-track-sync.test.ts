@@ -31,27 +31,22 @@ describe("courier outbox with an expired session", () => {
     vi.unstubAllGlobals();
   });
 
-  it("keeps everything when the session cannot be restored", async () => {
+  it("401: keeps everything and never logs in again behind the courier's back", async () => {
     store.items.push({ ...point(3), seq: ++store.seq }, { ...point(2), seq: ++store.seq });
     store.items.push({ seq: ++store.seq, type: "action", courierId: COURIER, id: randomUUID(), orderId: "1", kind: "pickup", clientAt: new Date().toISOString(), attempts: 0 });
-    const fetchMock = vi.fn(async (url: string) => (url === "/api/auth/login" ? jsonRes(403, {}) : jsonRes(401, { error: { code: "UNAUTHORIZED" } })));
+    const fetchMock = vi.fn(async (_url: string) => jsonRes(401, { error: { code: "UNAUTHORIZED" } }));
     vi.stubGlobal("fetch", fetchMock);
     const r = await flushOutbox(COURIER);
     expect(r.authLost).toBe(true);
     expect(store.items).toHaveLength(3);
-    expect(fetchMock).toHaveBeenCalledWith("/api/auth/login", expect.objectContaining({ body: JSON.stringify({ userId: COURIER }) }));
+    // A courier id is not a credential: no silent POST /api/auth/login.
+    expect(fetchMock.mock.calls.map((c) => c[0])).not.toContain("/api/auth/login");
   });
 
-  it("restores the session for the same courier, resends with recordedAt + sentAt, then clears", async () => {
+  it("after the courier logs in again, the queue is resent with recordedAt + sentAt, then cleared", async () => {
     store.items.push({ ...point(5), seq: ++store.seq }, { ...point(4), seq: ++store.seq });
-    let loggedIn = false;
     const bodies: { courierId: number; sentAt: string; points: { recordedAt: string }[] }[] = [];
-    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === "/api/auth/login") {
-        loggedIn = true;
-        return jsonRes(200, { ok: true });
-      }
-      if (!loggedIn) return jsonRes(401, { error: { code: "UNAUTHORIZED" } });
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
       bodies.push(JSON.parse(String(init?.body)) as (typeof bodies)[number]);
       return jsonRes(200, { accepted: 2 });
     }));

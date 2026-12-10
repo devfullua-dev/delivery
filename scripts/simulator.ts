@@ -96,7 +96,7 @@ class SimCourier {
     while (this.actions.length && this.online) {
       const a = this.actions[0]!;
       const form = new FormData();
-      form.set("meta", JSON.stringify(a));
+      form.set("meta", JSON.stringify({ ...a, sentAt: new Date().toISOString() }));
       if (a.kind === "deliver") form.set("photo", new Blob([PHOTO], { type: "image/jpeg" }), "door.jpg");
       const res = await this.http("/api/courier/actions", { method: "POST", body: form });
       if (res.status >= 500) return;
