@@ -89,3 +89,16 @@ export async function drainRefunds(orderId: string, timeoutMs = 5000): Promise<v
   }
   throw new Error("refunds not drained");
 }
+
+/** Drive a placed order all the way to "delivered" through the real domain functions. */
+export async function deliverOrder(orderId: string, courierId = 424, restaurantId = R1): Promise<void> {
+  const { createOffers, acceptOffer } = await import("@/lib/domain/dispatch");
+  const { applyCourierAction } = await import("@/lib/domain/courier");
+  await setCouriers([{ id: courierId, ...(await restaurantPos(restaurantId)) }]);
+  await toSearching(orderId, restaurantId);
+  await createOffers();
+  const [off] = await db.read<{ id: string }>("test.offer", "SELECT id FROM courier_offers WHERE order_id = $1 AND state = 'pending'", [orderId]);
+  await acceptOffer(courierId, off!.id);
+  await applyCourierAction(courierId, { id: randomUUID(), orderId, kind: "pickup", clientAt: new Date() });
+  await applyCourierAction(courierId, { id: randomUUID(), orderId, kind: "deliver", clientAt: new Date(), photo: "p.jpg" });
+}

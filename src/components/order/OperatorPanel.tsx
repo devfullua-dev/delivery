@@ -4,7 +4,7 @@ import { useState } from "react";
 import type { OrderView } from "@/lib/domain/access";
 import { ACTOR_LABEL, EVENT_KIND_LABEL, eventReasonLabel, STATUS_LABEL, type OrderStatus } from "@/lib/domain/status";
 import { api, uuid } from "@/lib/client";
-import { formatUAH } from "@/lib/money";
+import { formatUAH, parseUAH } from "@/lib/money";
 import { fmtDateTime } from "@/lib/ui";
 
 const label = (s: string | null) => (s ? STATUS_LABEL[s as OrderStatus] ?? s : "Створено");
@@ -33,23 +33,30 @@ export function OperatorPanel({ order, onChanged }: { order: OrderView; onChange
     }
   };
 
+  // Amounts are typed in hryvnias ("100", "100,50", "100 грн") and sent as integer kopecks.
+  const partialKop = parseUAH(amount);
+  const partialError = mode !== "partial" || !amount ? null : partialKop === null || partialKop <= 0 ? "Введіть суму, напр. 100 або 100,50" : partialKop > available ? `Не більше ${formatUAH(available)}` : null;
+  const extraKop = parseUAH(extra);
+  const extraError = !extra ? null : extraKop === null || extraKop <= 0 ? "Введіть суму, напр. 100 або 100,50" : extraKop > available ? `Не більше ${formatUAH(available)}` : null;
+
   const cancel = () =>
     run(
       () =>
         api(`/api/support/orders/${order.id}/cancel`, {
           method: "POST",
-          json: { reason, refundAmount: mode === "full" ? null : mode === "none" ? 0 : Math.round(Number(amount.replace(",", ".")) * 100) },
+          json: mode === "partial" ? { reason, refund: "partial", refundAmount: partialKop } : { reason, refund: mode },
         }),
-      "Замовлення скасовано",
+      mode === "partial" && partialKop ? `Замовлення скасовано, повернення ${formatUAH(partialKop)} поставлено в чергу` : "Замовлення скасовано",
     );
-  const refund = () =>
+  const refund = (kop: number) =>
     run(async () => {
-      await api(`/api/support/orders/${order.id}/refund`, { method: "POST", json: { amount: Math.round(Number(extra.replace(",", ".")) * 100), key: refundKey, reason: "operator extra refund" } });
+      await api(`/api/support/orders/${order.id}/refund`, { method: "POST", json: { amount: kop, key: refundKey, reason: "operator refund" } });
       setRefundKey(uuid());
       setExtra("");
-    }, "Повернення поставлено в чергу");
+    }, `Повернення ${formatUAH(kop)} поставлено в чергу`);
 
   const canCancel = !["delivered", "cancelled", "payment_failed", "pending_payment"].includes(order.status);
+  const canRefund = (order.status === "cancelled" || order.status === "delivered") && available > 0;
   return (
     <div className="stack">
       <div className="card stack">
@@ -66,7 +73,7 @@ export function OperatorPanel({ order, onChanged }: { order: OrderView; onChange
             </label>
             <label>
               Повернення
-              <select value={mode} onChange={(e) => setMode(e.target.value as typeof mode)}>
+              <select value={mode} onChange={(e) => setMode(e.target.value as typeof mode)} data-testid="op-refund-mode">
                 <option value="full">Повне ({formatUAH(available)})</option>
                 <option value="partial">Часткове</option>
                 <option value="none">Без повернення</option>
@@ -75,22 +82,27 @@ export function OperatorPanel({ order, onChanged }: { order: OrderView; onChange
             {mode === "partial" ? (
               <label>
                 Сума, ₴
-                <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" style={{ width: 100 }} />
+                <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" style={{ width: 120 }} placeholder="напр. 100" data-testid="op-partial-amount" />
+                {partialError ? <span className="tiny" style={{ color: "var(--danger)" }}>{partialError}</span> : null}
               </label>
             ) : null}
-            <button className="btn btn-danger" disabled={busy || !reason.trim()} onClick={cancel} data-testid="op-cancel">
+            <button className="btn btn-danger" disabled={busy || !reason.trim() || (mode === "partial" && (partialKop === null || partialError !== null))} onClick={cancel} data-testid="op-cancel">
               Скасувати замовлення
             </button>
           </div>
         ) : null}
-        {order.status === "cancelled" && available > 0 ? (
+        {canRefund ? (
           <div className="row" style={{ alignItems: "end" }}>
             <label>
-              Додаткове повернення, ₴ (доступно {formatUAH(available)})
-              <input value={extra} onChange={(e) => setExtra(e.target.value)} inputMode="decimal" />
+              {order.status === "delivered" ? "Часткове повернення" : "Додаткове повернення"}, ₴ (доступно {formatUAH(available)})
+              <input value={extra} onChange={(e) => setExtra(e.target.value)} inputMode="decimal" placeholder="напр. 100" data-testid="op-refund-amount" />
+              {extraError ? <span className="tiny" style={{ color: "var(--danger)" }}>{extraError}</span> : null}
             </label>
-            <button className="btn" disabled={busy || !extra} onClick={refund}>
-              Повернути
+            <button className="btn" disabled={busy || extraKop === null || extraError !== null} onClick={() => extraKop && refund(extraKop)} data-testid="op-refund">
+              Повернути{extraKop && !extraError ? ` ${formatUAH(extraKop)}` : ""}
+            </button>
+            <button className="btn btn-sm" disabled={busy} onClick={() => refund(available)}>
+              Повернути все ({formatUAH(available)})
             </button>
           </div>
         ) : null}

@@ -58,7 +58,12 @@ export async function cancelOrder(input: CancelInput): Promise<OrderRow> {
   return res;
 }
 
-/** Additional (partial) refund by an operator on an already cancelled order. Idempotent by clientKey. */
+/**
+ * Partial or full refund by an operator on a cancelled OR delivered order (e.g. a missing dish).
+ * Idempotent by clientKey; `enqueueRefund` atomically enforces refund_requested + amount ≤ paid_amount,
+ * and the payment stub enforces refunded + amount ≤ charged — no double refund, no refund over the charge.
+ */
+const REFUNDABLE_STATUSES = new Set(["cancelled", "delivered"]);
 export async function operatorRefund(p: { orderId: string; amount: number; clientKey: string; operatorId: number; reason: string }): Promise<void> {
   if (!Number.isInteger(p.amount) || p.amount <= 0) throw badRequest("Некоректна сума");
   const key = `refund:${p.orderId}:${p.clientKey}`;
@@ -66,7 +71,12 @@ export async function operatorRefund(p: { orderId: string; amount: number; clien
   if (existing[0]) return; // retry of the same operator action
   const o = await getOrder(db, p.orderId);
   if (!o) throw notFound();
-  if (o.status !== "cancelled") throw conflict("INVALID_STATE", "Додаткове повернення можливе лише для скасованого замовлення");
+  if (!REFUNDABLE_STATUSES.has(o.status)) {
+    throw conflict("INVALID_STATE", "Повернення доступне для доставленого або скасованого замовлення; активне замовлення спершу скасуйте");
+  }
+  if (p.amount > o.paid_amount - o.refund_requested) {
+    throw conflict("REFUND_EXCEEDS", `Можна повернути не більше ${(o.paid_amount - o.refund_requested) / 100} ₴ (списано ${o.paid_amount / 100} ₴, уже заявлено ${o.refund_requested / 100} ₴)`);
+  }
   try {
     const ok = await enqueueRefund(db, { orderId: p.orderId, key, amount: p.amount, reason: p.reason, actorRole: "operator", actorId: p.operatorId });
     if (!ok) throw conflict("REFUND_EXCEEDS", "Сума повернень перевищила б списану суму");
