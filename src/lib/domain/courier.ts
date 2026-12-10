@@ -154,8 +154,16 @@ export async function recordLocations(courierId: number, input: TrackPointInput[
     `WITH act AS (
        SELECT id FROM orders WHERE courier_id = $1 AND status IN ('courier_to_restaurant', 'in_transit') LIMIT 1
      ), ins AS (
+       -- Attribute each point by WHEN it was recorded: the order assigned to this courier at that moment
+       -- (assignment .. delivery / cancellation). A batch recorded offline and sent before the "delivered"
+       -- action reaches the server is trimmed again when that action lands (see applyCourierAction).
        INSERT INTO courier_track (courier_id, recorded_at, lat, lng, order_id)
-       SELECT $1, x.at, x.lat, x.lng, (SELECT id FROM act) FROM jsonb_to_recordset($2::jsonb) AS x(at timestamptz, lat float8, lng float8)
+       SELECT $1, x.at, x.lat, x.lng,
+              (SELECT o.id FROM orders o
+                WHERE o.courier_id = $1 AND o.courier_assigned_at IS NOT NULL AND o.courier_assigned_at <= x.at
+                  AND x.at <= COALESCE(o.delivered_at, o.cancelled_at, 'infinity'::timestamptz)
+                ORDER BY o.courier_assigned_at DESC LIMIT 1)
+       FROM jsonb_to_recordset($2::jsonb) AS x(at timestamptz, lat float8, lng float8)
        ON CONFLICT DO NOTHING RETURNING 1
      ), st AS (
        UPDATE courier_state SET lat = $3, lng = $4, position_at = $5, last_seen_at = now()
@@ -219,7 +227,13 @@ export async function applyCourierAction(courierId: number, a: CourierActionInpu
       reason: a.kind === "pickup" ? "courier picked up" : "courier delivered",
       details: { actionId: a.id, photo: a.photo ?? undefined, offline: Date.now() - clientAt.getTime() > 15_000 },
     });
-    if (upd) return { replay: false as const, applied: upd };
+    if (upd) {
+      if (a.kind === "deliver") {
+        // Points recorded after the real (device) delivery time are not part of this delivery's track.
+        await q.write("courier_track.trimAfterDelivery", "UPDATE courier_track SET order_id = NULL WHERE order_id = $1 AND recorded_at > $2", [a.orderId, clientAt]);
+      }
+      return { replay: false as const, applied: upd };
+    }
     const cur = await q.read<{ status: OrderStatus; cancel_reason: string | null; courier_id: number | null }>(
       "orders.statusForConflict",
       "SELECT status, cancel_reason, courier_id FROM orders WHERE id = $1",

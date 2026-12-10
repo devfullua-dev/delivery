@@ -54,6 +54,8 @@ describe("offline courier actions", () => {
 
   it("offline track batch is stored without gaps or duplicates", async () => {
     const orderId = await assignedOrder(421);
+    // The courier took the order 2 minutes ago and rode offline for the last minute.
+    await db.write("t", "UPDATE orders SET courier_assigned_at = now() - interval '2 minutes' WHERE id = $1", [orderId]);
     const base = Date.now() - 60_000;
     const pts = Array.from({ length: 12 }, (_, i) => ({ lat: 50.45 + i * 0.0001, lng: 30.5, at: new Date(base + i * 5000).toISOString() }));
     await recordLocations(421, pts.slice(0, 8));

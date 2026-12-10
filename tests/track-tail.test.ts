@@ -1,0 +1,66 @@
+import { randomUUID } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { db } from "@/lib/db";
+import { applyCourierAction, recordLocations } from "@/lib/domain/courier";
+import { acceptOffer, createOffers } from "@/lib/domain/dispatch";
+import { createCustomer, placeOrder, restaurantPos, setCouriers, toSearching } from "./helpers";
+
+const COURIER = 428;
+const iso = (ms: number) => new Date(ms).toISOString();
+
+async function trackOf(orderId: string) {
+  return db.read<{ recorded_at: Date }>("t", "SELECT recorded_at FROM courier_track WHERE order_id = $1 ORDER BY recorded_at", [orderId]);
+}
+
+/** Regression #17: offline points recorded AFTER delivery must not stay in the delivered order's track. */
+describe("delivery track ends at the real delivery time", () => {
+  it("offline batch sent before the deliver action: tail is cut when the action lands", async () => {
+    const o = await placeOrder(await createCustomer());
+    await setCouriers([{ id: COURIER, ...(await restaurantPos()) }]);
+    await toSearching(o.orderId);
+    await createOffers();
+    const [off] = await db.read<{ id: string }>("t", "SELECT id FROM courier_offers WHERE order_id = $1 AND state = 'pending'", [o.orderId]);
+    await acceptOffer(COURIER, off!.id);
+    await applyCourierAction(COURIER, { id: randomUUID(), orderId: o.orderId, kind: "pickup", clientAt: new Date() });
+
+    // Courier goes offline: 3 points during the ride, delivers at T, then 3 more points after it.
+    const t0 = Date.now();
+    await new Promise((r) => setTimeout(r, 400));
+    const T = t0 + 200;
+    const during = [50, 100, 150].map((d, i) => ({ lat: 50.45, lng: 30.52 + i / 1000, recordedAt: iso(t0 + d) }));
+    const after = [250, 300, 350].map((d, i) => ({ lat: 50.46, lng: 30.6 + i / 1000, recordedAt: iso(t0 + d) }));
+    // Network back: the app sends the track first (as sync.ts does), then the "delivered" action with clientAt = T.
+    await recordLocations(COURIER, [...during, ...after]);
+    expect((await trackOf(o.orderId)).length).toBeGreaterThanOrEqual(6); // the bug: all 6 attached to the order
+    await applyCourierAction(COURIER, { id: randomUUID(), orderId: o.orderId, kind: "deliver", clientAt: new Date(T), photo: "p.jpg" });
+
+    const track = await trackOf(o.orderId);
+    const [ord] = await db.read<{ delivered_at: Date }>("t", "SELECT delivered_at FROM orders WHERE id = $1", [o.orderId]);
+    expect(track.length).toBeGreaterThanOrEqual(3);
+    expect(track.every((p) => p.recorded_at.getTime() <= ord!.delivered_at.getTime())).toBe(true);
+    // ...the tail is still stored for the courier (not lost), just not in this order's track.
+    const [{ n }] = (await db.read<{ n: number }>("t", "SELECT count(*)::int AS n FROM courier_track WHERE courier_id = $1 AND recorded_at > $2 AND recorded_at <= $3 AND order_id IS NULL", [COURIER, ord!.delivered_at, new Date(t0 + 350)])) as [{ n: number }];
+    expect(n).toBe(3);
+  });
+
+  it("points that arrive after the deliver action are attributed by recording time (no holes, no tail)", async () => {
+    const o = await placeOrder(await createCustomer());
+    await setCouriers([{ id: COURIER, ...(await restaurantPos()) }]);
+    await toSearching(o.orderId);
+    await createOffers();
+    const [off] = await db.read<{ id: string }>("t", "SELECT id FROM courier_offers WHERE order_id = $1 AND state = 'pending'", [o.orderId]);
+    await acceptOffer(COURIER, off!.id);
+    await applyCourierAction(COURIER, { id: randomUUID(), orderId: o.orderId, kind: "pickup", clientAt: new Date() });
+    const before = Date.now();
+    await new Promise((r) => setTimeout(r, 50));
+    const deliveredAt = new Date();
+    await applyCourierAction(COURIER, { id: randomUUID(), orderId: o.orderId, kind: "deliver", clientAt: deliveredAt, photo: "p.jpg" });
+    // Late batch: one point during the ride, one after delivery.
+    await recordLocations(COURIER, [
+      { lat: 50.45, lng: 30.52, recordedAt: iso(before + 10) },
+      { lat: 50.47, lng: 30.62, recordedAt: iso(deliveredAt.getTime() + 20) },
+    ]);
+    const track = await trackOf(o.orderId);
+    expect(track.map((p) => p.recorded_at.getTime())).toEqual([before + 10]);
+  });
+});
