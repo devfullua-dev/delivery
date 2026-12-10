@@ -1,11 +1,16 @@
 /**
  * A search link must work for whoever opens it. A personal address is known only to its owner
- * (`at=addr-<id>`), so the link also carries the point itself: `ll=<lat>,<lng>` (5 decimals ≈ 1 m —
- * coarser rounding could move the point across a delivery-zone border). The street name is never put
- * in the URL.
+ * (`at=addr-<id>`), so the link also carries an APPROXIMATE point: `ll=<lat>,<lng>` snapped to the
+ * centre of a grid cell of ≈330 × 285 m (in Kyiv). Sharing a search must not hand over someone's
+ * home: the point names a neighbourhood, not a building, and the street is never put in the URL.
+ * The owner's own list still uses the exact address; whoever opens the link sees the list for that
+ * area — the same restaurants, except possibly right at a delivery-zone border.
  */
+export const LL_STEP = { lat: 0.003, lng: 0.004 } as const;
+
 export function formatLl(p: { lat: number; lng: number }): string {
-  return `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`;
+  const snap = (v: number, step: number) => (Math.floor(v / step) + 0.5) * step;
+  return `${snap(p.lat, LL_STEP.lat).toFixed(4)},${snap(p.lng, LL_STEP.lng).toFixed(4)}`;
 }
 
 export function parseLl(raw: string): { lat: number; lng: number } | null {

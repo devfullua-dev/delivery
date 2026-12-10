@@ -6,8 +6,19 @@ describe("shareable restaurant search link", () => {
   it("own address: the link carries the point (no street name)", () => {
     const q = new URLSearchParams("at=addr-7&q=борщ&cuisine=");
     const next = canonicalSearch(q, "addr-7", formatLl({ lat: 50.450123456, lng: 30.5234 }));
-    expect(next).toBe(new URLSearchParams({ at: "addr-7", ll: "50.45012,30.52340", q: "борщ" }).toString());
+    expect(next).toBe(new URLSearchParams({ at: "addr-7", ll: "50.4495,30.5220", q: "борщ" }).toString());
     expect(next).not.toMatch(/вул|street/i);
+  });
+
+  it("the link names an area, not a house: ≈300 m cell, the same for the whole block", () => {
+    const home = { lat: 50.40751, lng: 30.46836 };
+    const [lat, lng] = formatLl(home).split(",").map(Number) as [number, number];
+    const m = (dLat: number, dLng: number) => Math.hypot(dLat * 111_320, dLng * 111_320 * Math.cos((home.lat * Math.PI) / 180));
+    expect(m(lat - home.lat, lng - home.lng)).toBeGreaterThan(0); // never the exact point...
+    expect(m(lat - home.lat, lng - home.lng)).toBeLessThan(250); // ...but within the cell (zone filter stays meaningful)
+    // neighbours in the same block get the same link value: it cannot single out a building
+    expect(formatLl({ lat: 50.4069, lng: 30.4652 })).toBe(formatLl({ lat: 50.4085, lng: 30.4675 }));
+    expect(formatLl(home)).toMatch(/^\d+\.\d{4},\d+\.\d{4}$/);
   });
 
   it("already canonical => no redirect (no loops)", () => {

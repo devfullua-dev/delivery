@@ -39,7 +39,7 @@ export default async function HomePage({ searchParams }: { searchParams: SP }) {
     } else {
       const p = parseLl(one(sp.ll));
       if (p) {
-        point = { ...p, label: "адресу з посилання" };
+        point = { ...p, label: "район з посилання (≈300 м)" };
         ll = formatLl(p);
         sharedAddress = true;
       }
@@ -86,7 +86,7 @@ export default async function HomePage({ searchParams }: { searchParams: SP }) {
             <option value="">— не обрано —</option>
             {sharedAddress ? (
               <option value={at} data-testid="shared-address">
-                📍 Адреса з посилання
+                📍 Район з посилання (≈300 м)
               </option>
             ) : null}
             {addresses.length > 0 ? (
