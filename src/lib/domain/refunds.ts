@@ -2,7 +2,7 @@ import { config } from "../config";
 import { db, type Q } from "../db";
 import { errMessage, log } from "../log";
 import { publish } from "../redis";
-import { chargeKey, refund } from "./payment-gateway";
+import { chargeKey, refund, REFUND_REJECT_TEXT } from "./payment-gateway";
 
 /**
  * Refund outbox. A refund job is inserted in the SAME transaction that cancels the order (or by an
@@ -61,8 +61,27 @@ async function runJob(job: RefundJob): Promise<void> {
   try {
     const res = await refund(job.key, chargeKey(job.order_id), job.amount);
     if (res.status === "rejected") {
-      log.error("refund.rejected", { jobId: job.id, orderId: job.order_id, reason: res.reason });
-      await db.write("refund_jobs.error", "UPDATE refund_jobs SET last_error = $2, next_attempt_at = now() + interval '10 minutes' WHERE id = $1", [job.id, res.reason]);
+      // A refusal is final (unlike a provider outage): retrying the same request cannot succeed.
+      // Fail the job, release the reserved amount and leave a visible trace for the operator.
+      const text = `Провайдер відмовив у поверненні: ${REFUND_REJECT_TEXT[res.reason]}`;
+      const failed = await db.write<{ order_id: string }>(
+        "refund_jobs.fail",
+        `WITH j AS (
+           UPDATE refund_jobs SET status = 'failed', failed_at = now(), last_error = $2 WHERE id = $1 AND status = 'pending' RETURNING order_id, amount, key
+         ), o AS (
+           UPDATE orders SET refund_requested = refund_requested - j.amount, updated_at = now() FROM j WHERE orders.id = j.order_id RETURNING orders.id
+         ), ev AS (
+           INSERT INTO order_events (order_id, kind, actor_role, reason, instance, details)
+           SELECT order_id, 'refund_failed', 'system', $3, $4, jsonb_build_object('amount', amount, 'key', key, 'code', $2::text) FROM j
+         )
+         SELECT order_id::text FROM j`,
+        [job.id, res.reason, text, config.instanceId()],
+      );
+      if (failed[0]) {
+        log.error("refund.failed", { jobId: job.id, orderId: job.order_id, amount: job.amount, reason: res.reason });
+        await publish(`order:${job.order_id}`, { type: "refund", orderId: job.order_id });
+        await publish("ops", { type: "refund", orderId: job.order_id });
+      }
       return;
     }
     const done = await db.write<{ order_id: string; customer_id: number }>(
@@ -91,6 +110,33 @@ async function runJob(job: RefundJob): Promise<void> {
       .write("refund_jobs.backoff", "UPDATE refund_jobs SET last_error = $2, next_attempt_at = now() + make_interval(secs => $3) WHERE id = $1 AND status = 'pending'", [job.id, errMessage(e), backoff])
       .catch(() => undefined);
   }
+}
+
+export interface RefundOutcome {
+  status: "pending" | "done" | "failed";
+  error: string | null;
+}
+
+/**
+ * Waits briefly for a just-enqueued refund to finish, so the operator sees the provider's answer
+ * (done / refused) right away instead of "queued". Still "pending" after the timeout = the provider
+ * is slow or unavailable; the worker keeps retrying and the order history shows the result.
+ */
+export async function awaitRefundOutcome(key: string, timeoutMs = 6000): Promise<RefundOutcome> {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    const [j] = await db.read<{ status: RefundOutcome["status"]; last_error: string | null }>("refund_jobs.outcome", "SELECT status, last_error FROM refund_jobs WHERE key = $1", [key]);
+    if (!j) return { status: "failed", error: "Повернення не знайдено" };
+    if (j.status === "done") return { status: "done", error: null };
+    if (j.status === "failed") return { status: "failed", error: refundErrorText(j.last_error) };
+    if (Date.now() >= until) return { status: "pending", error: null };
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}
+
+export function refundErrorText(code: string | null): string {
+  const known = code && code in REFUND_REJECT_TEXT ? REFUND_REJECT_TEXT[code as keyof typeof REFUND_REJECT_TEXT] : code;
+  return `Провайдер відмовив у поверненні: ${known ?? "невідома причина"}`;
 }
 
 /** Fire-and-forget: process right away for low latency; the worker loop is the safety net. */

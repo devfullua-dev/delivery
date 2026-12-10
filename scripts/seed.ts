@@ -136,6 +136,16 @@ async function seedHistory(client: Client, n: number): Promise<void> {
     UNION ALL
     SELECT id, updated_at, 'status', CASE WHEN status = 'cancelled' THEN 'accepted' ELSE 'in_transit' END, status,
            CASE WHEN status = 'cancelled' THEN 'system' ELSE 'courier' END, cancel_reason, 'seed' FROM orders`);
+  // Every "paid" historical order has its charge at the payment provider (and its refund if it was
+  // cancelled), so operators can refund old orders like any other (same rows as migration 005).
+  await client.query(`
+    INSERT INTO pay_charges (key, order_id, amount, status, refunded, created_at, completed_at)
+    SELECT 'order:' || id, id, paid_amount, 'succeeded', LEAST(refunded_amount, paid_amount), created_at, created_at
+    FROM orders WHERE paid_amount > 0 ON CONFLICT (key) DO NOTHING`);
+  await client.query(`
+    INSERT INTO pay_refunds (key, charge_key, amount, status, created_at)
+    SELECT 'seed-refund:' || id, 'order:' || id, LEAST(refunded_amount, paid_amount), 'succeeded', updated_at
+    FROM orders WHERE refunded_amount > 0 ON CONFLICT (key) DO NOTHING`);
   await client.query(`SELECT setval(pg_get_serial_sequence('orders', 'id'), GREATEST(100000, (SELECT max(id) FROM orders)))`);
 }
 

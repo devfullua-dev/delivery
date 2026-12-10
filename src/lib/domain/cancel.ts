@@ -4,7 +4,8 @@ import { log } from "../log";
 import { announce, getOrder, transition, type Actor, type OrderRow } from "./orders";
 import { releasePromo } from "./promo";
 import { statusLabel } from "./status";
-import { enqueueRefund, kickRefunds } from "./refunds";
+import { chargeKey, getCharge } from "./payment-gateway";
+import { awaitRefundOutcome, enqueueRefund, kickRefunds, refundErrorText } from "./refunds";
 
 export interface CancelInput {
   orderId: string | number;
@@ -67,7 +68,9 @@ const REFUNDABLE_STATUSES = new Set(["cancelled", "delivered"]);
 export interface RefundResult {
   refundId: string;
   amount: number;
-  status: "pending" | "done";
+  /** done = money returned; failed = the provider refused (see `error`); pending = still being processed. */
+  status: "pending" | "done" | "failed";
+  error: string | null;
   /** true = this key was already processed; nothing new was requested. */
   replay: boolean;
 }
@@ -89,15 +92,21 @@ export async function operatorRefund(p: { orderId: string; amount: number; clien
     );
     const o = locked[0];
     if (!o) throw notFound();
-    const prev = await q.read<{ id: string; amount: number; status: "pending" | "done" }>("refund_jobs.byKey", "SELECT id::text, amount, status FROM refund_jobs WHERE key = $1", [key]);
+    const prev = await q.read<{ id: string; amount: number; status: RefundResult["status"]; last_error: string | null }>("refund_jobs.byKey", "SELECT id::text, amount, status, last_error FROM refund_jobs WHERE key = $1", [key]);
     if (prev[0]) {
       if (prev[0].amount !== p.amount) {
         throw conflict("IDEMPOTENCY_KEY_REUSED", `Цей ключ уже використано для повернення ${prev[0].amount / 100} ₴; для нової суми потрібна нова операція`);
       }
-      return { refundId: prev[0].id, amount: prev[0].amount, status: prev[0].status, replay: true };
+      return { refundId: prev[0].id, amount: prev[0].amount, status: prev[0].status, error: prev[0].status === "failed" ? refundErrorText(prev[0].last_error) : null, replay: true };
     }
     if (!REFUNDABLE_STATUSES.has(o.status)) {
       throw conflict("INVALID_STATE", "Повернення доступне для доставленого або скасованого замовлення; активне замовлення спершу скасуйте");
+    }
+    // Ask the provider first: without a completed charge there is nothing to refund, and the
+    // operator must hear it now, not find a job silently stuck in the queue.
+    const ch = await getCharge(chargeKey(p.orderId));
+    if (!ch || ch.status !== "succeeded") {
+      throw conflict("NO_CHARGE", ch ? "Списання за це замовлення не завершене — повертати нічого" : "У платіжного провайдера немає списання за це замовлення — повертати нічого");
     }
     if (p.amount > o.paid_amount - o.refund_requested) {
       throw conflict("REFUND_EXCEEDS", `Можна повернути не більше ${(o.paid_amount - o.refund_requested) / 100} ₴ (списано ${o.paid_amount / 100} ₴, уже заявлено ${o.refund_requested / 100} ₴)`);
@@ -105,9 +114,13 @@ export async function operatorRefund(p: { orderId: string; amount: number; clien
     const ok = await enqueueRefund(q, { orderId: p.orderId, key, amount: p.amount, reason: p.reason, actorRole: "operator", actorId: p.operatorId });
     if (!ok) throw conflict("REFUND_EXCEEDS", "Сума повернень перевищила б списану суму");
     const [job] = await q.read<{ id: string }>("refund_jobs.byKey", "SELECT id::text FROM refund_jobs WHERE key = $1", [key]);
-    return { refundId: job!.id, amount: p.amount, status: "pending" as const, replay: false };
+    return { refundId: job!.id, amount: p.amount, status: "pending" as const, error: null, replay: false };
   });
-  if (res.replay) log.info("refund.replay", { orderId: p.orderId, refundId: res.refundId, amount: res.amount });
-  else kickRefunds();
-  return res;
+  if (res.replay) {
+    log.info("refund.replay", { orderId: p.orderId, refundId: res.refundId, amount: res.amount });
+    return res;
+  }
+  kickRefunds();
+  const outcome = await awaitRefundOutcome(key);
+  return { ...res, status: outcome.status, error: outcome.error };
 }

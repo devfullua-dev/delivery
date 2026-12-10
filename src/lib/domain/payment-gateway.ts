@@ -35,14 +35,15 @@ export function chargeKey(orderId: string | number): string {
 }
 
 export async function getCharge(key: string): Promise<ChargeResult | null> {
-  const rows = await db.read<{ key: string; status: ChargeStatus; amount: number; error: string | null; age_ms: number }>(
+  // Staleness is decided in SQL: an age in ms as int4 overflows for charges older than ~25 days.
+  const rows = await db.read<{ key: string; status: ChargeStatus; amount: number; error: string | null; stale: boolean }>(
     "pay_charges.byKey",
-    "SELECT key, status, amount, error, (extract(epoch FROM now() - created_at) * 1000)::int AS age_ms FROM pay_charges WHERE key = $1",
-    [key],
+    "SELECT key, status, amount, error, (now() - created_at > make_interval(secs => $2::float8 / 1000)) AS stale FROM pay_charges WHERE key = $1",
+    [key, STALE_PENDING_MS],
   );
   const r = rows[0];
   if (!r) return null;
-  if (r.status === "pending" && r.age_ms > STALE_PENDING_MS) {
+  if (r.status === "pending" && r.stale) {
     const upd = await db.write<{ status: ChargeStatus }>(
       "pay_charges.fail_stale",
       "UPDATE pay_charges SET status = 'failed', error = 'provider timeout', completed_at = now() WHERE key = $1 AND status = 'pending' RETURNING status",
@@ -86,7 +87,15 @@ export async function charge(key: string, orderId: string | number, amount: numb
   return res;
 }
 
-export type RefundResult = { status: "succeeded"; replay: boolean } | { status: "rejected"; reason: string };
+export type RefundRejectReason = "no_charge" | "charge_not_succeeded" | "exceeds_charge";
+export type RefundResult = { status: "succeeded"; replay: boolean } | { status: "rejected"; reason: RefundRejectReason };
+
+/** Provider refusals in words an operator can act on. */
+export const REFUND_REJECT_TEXT: Record<RefundRejectReason, string> = {
+  no_charge: "у платіжного провайдера немає списання за це замовлення",
+  charge_not_succeeded: "списання за замовлення не завершене",
+  exceeds_charge: "сума повернень перевищила б списану суму",
+};
 
 /**
  * Idempotent (partial) refund. Throws PaymentUnavailableError on a simulated provider failure
@@ -116,8 +125,10 @@ export async function refund(key: string, chargeKeyValue: string, amount: number
       [key, chargeKeyValue, amount],
     );
     if (!rows[0]) {
-      log.warn("payment.refund", { key, amount, ms: Math.round(performance.now() - started), result: "rejected_exceeds_charge" });
-      return { status: "rejected", reason: "exceeds_charge" };
+      const ch = await getCharge(chargeKeyValue);
+      const reason: RefundRejectReason = !ch ? "no_charge" : ch.status !== "succeeded" ? "charge_not_succeeded" : "exceeds_charge";
+      log.warn("payment.refund", { key, amount, ms: Math.round(performance.now() - started), result: `rejected_${reason}` });
+      return { status: "rejected", reason };
     }
     log.info("payment.refund", { key, amount, ms: Math.round(performance.now() - started), result: "succeeded" });
     return { status: "succeeded", replay: false };

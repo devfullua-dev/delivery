@@ -73,6 +73,7 @@ export const EVENT_KIND_LABEL: Record<string, string> = {
   offer_declined: "Кур'єр відмовився",
   refund_requested: "Запит на повернення",
   refund_done: "Кошти повернено",
+  refund_failed: "Повернення відхилено",
   conflict: "Конфлікт офлайн-дії",
 };
 
