@@ -3,13 +3,14 @@ import { config } from "../config";
 import { reportPool, db } from "../db";
 import { log } from "../log";
 import { tryRedis } from "../redis";
+import { formatZoned, periodRange, REPORT_ORDERS_SQL } from "../report-period";
 
 const BATCH = 2000;
 const COLUMNS = ["id", "created_at", "status", "restaurant", "customer_id", "courier_id", "subtotal_uah", "discount_uah", "total_uah", "refunded_uah", "promo_code", "cancel_reason", "delivered_at", "delivery_minutes"];
 
 function csvCell(v: unknown): string {
   if (v === null || v === undefined) return "";
-  const s = v instanceof Date ? v.toISOString() : String(v);
+  const s = v instanceof Date ? formatZoned(v, config.timezone()) : String(v);
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
@@ -20,7 +21,9 @@ function csvCell(v: unknown): string {
  * keeps exports from starving regular traffic; the transaction is READ ONLY / REPEATABLE READ to get a
  * consistent snapshot.
  */
-export function ordersCsvStream(from: Date, to: Date): ReadableStream<Uint8Array> {
+export function ordersCsvStream(fromDate: string, toDate: string): ReadableStream<Uint8Array> {
+  // Same day boundaries and the same order set as the daily summary (see report-period.ts).
+  const { start: from, end: to } = periodRange(fromDate, toDate, config.timezone());
   const enc = new TextEncoder();
   let client: PoolClient | null = null;
   let rowsSent = 0;
@@ -50,7 +53,7 @@ export function ordersCsvStream(from: Date, to: Date): ReadableStream<Uint8Array
                       o.promo_code, o.cancel_reason, o.delivered_at,
                       CASE WHEN o.delivered_at IS NOT NULL THEN round(extract(epoch FROM o.delivered_at - o.created_at) / 60.0, 1) END
                FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
-               WHERE o.created_at >= $1 AND o.created_at < $2 ORDER BY o.id`.replace(/\$1/g, `'${from.toISOString()}'`).replace(/\$2/g, `'${to.toISOString()}'`),
+               WHERE o.created_at >= $1 AND o.created_at < $2 AND ${REPORT_ORDERS_SQL} ORDER BY o.id`.replace(/\$1/g, `'${from.toISOString()}'`).replace(/\$2/g, `'${to.toISOString()}'`),
             );
           }
           await new Promise((r) => setTimeout(r, config.readDelayMs()));
@@ -133,12 +136,12 @@ export async function dailySummary(date: string): Promise<DailySummary> {
 
 async function computeSummary(date: string): Promise<DailySummary> {
   const generatedAt = new Date().toISOString(); // snapshot time = before the query reads the data
+  const { start, end } = periodRange(date, date, config.timezone());
   const rows = await db.read<{ orders: number; delivered: number; cancelled: number; active: number; revenue: number; avg_min: number | null; reasons: { reason: string; count: number }[] | null }>(
     "reports.daily",
     `WITH d AS (
-       SELECT * FROM orders
-       WHERE created_at >= ($1::date)::timestamp AT TIME ZONE $2 AND created_at < ($1::date + 1)::timestamp AT TIME ZONE $2
-         AND status NOT IN ('pending_payment', 'payment_failed')
+       SELECT * FROM orders o
+       WHERE o.created_at >= $1 AND o.created_at < $2 AND ${REPORT_ORDERS_SQL}
      )
      SELECT count(*)::int AS orders,
             count(*) FILTER (WHERE status = 'delivered')::int AS delivered,
@@ -148,7 +151,7 @@ async function computeSummary(date: string): Promise<DailySummary> {
             round(avg(extract(epoch FROM delivered_at - created_at) / 60.0) FILTER (WHERE status = 'delivered'), 1)::float AS avg_min,
             (SELECT json_agg(x) FROM (SELECT split_part(cancel_reason, ':', 1) AS reason, count(*)::int AS count FROM d WHERE status = 'cancelled' GROUP BY 1 ORDER BY 2 DESC) x) AS reasons
      FROM d`,
-    [date, config.timezone()],
+    [start, end],
   );
   const r = rows[0]!;
   return {
