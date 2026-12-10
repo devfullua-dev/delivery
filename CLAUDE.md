@@ -41,9 +41,15 @@ migrate (one-shot: міграції + ідемпотентний сід)        
 - Будь-яка зміна статусу замовлення — тільки через `transition()` в `src/lib/domain/orders.ts` (CAS `WHERE status = ANY(allowed)` + запис в `order_events` тим самим запитом).
 - Ідемпотентність — через унікальні ключі в БД (`orders_idem_uq`, `pay_charges.key`, `pay_refunds.key`, `refund_jobs.key`, `courier_actions.id`, `courier_track (courier_id, recorded_at)`), а не через пам'ять процесу чи Redis.
 - Нові SQL-міграції — новим файлом `db/migrations/NNN_name.sql` (forward-only).
+- Оформлення замовлення: один кошик = одне замовлення (`carts.checkout_order_id` + `FOR UPDATE` рядка кошика + індекс `orders_one_pending_payment_per_customer`). Не обходь це при змінах `checkout.ts` / `cart.ts`.
+- Суми від людей (гривні) — тільки через `parseUAH` (`src/lib/money.ts`); в API суми — цілі копійки, режим повернення явний (`refund: full|partial|none`). Невалідна сума = 400, ніколи «повернути все».
+- Редиректи за параметром користувача (`?next=`) — тільки через `safeNextPath` (`src/lib/safe-redirect.ts`), і на сервері, і на клієнті.
+- Кеш з вимогою свіжості — рахуй вік від часу знімка даних (`generatedAt`), а не від часу запису в кеш, щоб шари кешу не складались.
+- Офлайн-черга кур'єра: видаляти елемент лише після 2xx; 401/403/409 `COURIER_MISMATCH` — зберігати й відновлювати сесію того самого кур'єра.
 
 ## Логування
 JSON-рядки (`src/lib/log.ts`), у кожному `instance`. Обов'язкові події:
 `storage` (op, query, rows, ms) · `payment.charge|refund` (ms, result) · `order.status` (from, to, reason, actor) ·
-`timer.fired` (restaurant_timeout / offer_expired) · `courier.offer` · `courier.action` · `redis.unavailable|recovered`.
+`timer.fired` (restaurant_timeout / offer_expired) · `courier.offer` · `courier.action` · `redis.unavailable|recovered` ·
+`checkout.joined_cart_order` (другий пристрій приєднався до замовлення кошика) · `courier.clock_skew` (корекція часу точок треку).
 Не логувати телефони/адреси клієнтів.
